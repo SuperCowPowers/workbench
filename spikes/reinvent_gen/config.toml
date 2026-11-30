@@ -1,0 +1,67 @@
+# REINVENT 4 staged_learning (Mol2Mol) config template for the ADMET Workbench spike.
+# `run_spike.py --run-reinvent` resolves {OUT_DIR}, {SPIKE_DIR}, {PYTHON_BIN}, {SCORER_CLIENT},
+# and {SCORER_URL} automatically into `{OUT_DIR}/reinvent_run.toml` using an in-process HTTP
+# scoring server (avoids per-step Workbench/AWS import overhead).
+#
+# For standalone `reinvent config.toml` runs without `run_spike.py`, replace ExternalProcess
+# below with direct CLI invocation, e.g.:
+#   params.executable = "python"
+#   params.args = "workbench_scorer.py --endpoints ksol-reg-chemprop:max:-6.0:-2.5 --pk-panel mouse-pk-meta:-3.0:-1.0:1.0:mouse --anchors-file spike_out/seeds.smi --min-anchor-sim 0.35"
+
+run_type = "staged_learning"
+device = "cpu"  # Switch to "mps" (Apple Silicon) or "cuda:0" if desired
+tb_logdir = "{OUT_DIR}/tb_logs"
+json_out_config = "{OUT_DIR}/reinvent_resolved.json"
+
+[parameters]
+summary_csv_prefix = "{OUT_DIR}/reinvent_rl"
+use_checkpoint = false
+purge_memories = false
+
+prior_file = "{SPIKE_DIR}/priors/mol2mol_pubchem.prior"
+agent_file = "{SPIKE_DIR}/priors/mol2mol_pubchem.prior"
+smiles_file = "{OUT_DIR}/seeds.smi"
+sample_strategy = "multinomial"
+distance_threshold = 100.0
+
+batch_size = 64
+randomize_smiles = true
+
+[learning_strategy]
+type = "dap"
+sigma = 128
+rate = 0.0001
+
+[diversity_filter]
+type = "IdenticalMurckoScaffold"
+bucket_size = 15
+minscore = 0.4
+
+[[stage]]
+chkpt_file = "{OUT_DIR}/reinvent_stage1.chkpt"
+termination = "simple"
+max_score = 0.85
+min_steps = 40
+max_steps = 80
+
+[stage.scoring]
+type = "geometric_mean"
+
+[[stage.scoring.component]]
+[stage.scoring.component.ExternalProcess]
+[[stage.scoring.component.ExternalProcess.endpoint]]
+name = "WorkbenchADMET"
+weight = 0.8
+params.executable = "{PYTHON_BIN}"
+params.args = "{SCORER_CLIENT} --url {SCORER_URL}"
+params.property = "predictions"
+
+[[stage.scoring.component]]
+[stage.scoring.component.SAScore]
+[[stage.scoring.component.SAScore.endpoint]]
+name = "SAScore"
+weight = 0.2
+transform.type = "reverse_sigmoid"
+transform.high = 5.0
+transform.low = 2.0
+transform.k = 0.5

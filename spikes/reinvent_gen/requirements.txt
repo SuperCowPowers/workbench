@@ -1,0 +1,3 @@
+# Spike-only dependencies (not added to main workbench pyproject.toml)
+reinvent>=4.0.0
+rdkit>=2024.3.1
