@@ -7,8 +7,12 @@ import json
 from io import StringIO
 import hashlib
 import logging
+import re
 from dataclasses import dataclass, field
-from typing import Dict, Tuple, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, Tuple, List, Optional, Union
+
+if TYPE_CHECKING:
+    from workbench.algorithms.models.model_readiness import ModelReadiness
 
 # Workbench Logger
 log = logging.getLogger("workbench")
@@ -828,6 +832,71 @@ def target_health(df: pd.DataFrame, target: str, pileup_percent: float = 2.0) ->
 # A column missing in at least this fraction of rows is a warning rather than a note
 MISSING_WARN_FRACTION = 0.05
 
+# Column-name tokens whose values can indirectly affect modeling (units, assay/study conditions,
+# or provenance/batch context). Matched on normalized word tokens when a modeling target or
+# feature list is supplied to `data_quality`.
+MODELING_CONTEXT_TOKENS = frozenset(
+    {
+        "unit",
+        "units",
+        "uom",
+        "scale",
+        "cnd",
+        "condition",
+        "conditions",
+        "dose",
+        "route",
+        "species",
+        "matrix",
+        "vehicle",
+        "formulation",
+        "strain",
+        "gender",
+        "sex",
+        "fasted",
+        "fed",
+        "ph",
+        "conc",
+        "concentration",
+        "temp",
+        "temperature",
+        "buffer",
+        "protocol",
+        "method",
+        "timepoint",
+        "source",
+        "vendor",
+        "cro",
+        "lab",
+        "site",
+        "study",
+        "batch",
+        "bat",
+        "lot",
+        "date",
+        "year",
+        "project",
+        "prj",
+    }
+)
+# Descriptive or carried-along column tokens that should not trigger missing-data warnings
+NON_MODELING_TOKENS = frozenset(
+    {
+        "comment",
+        "comments",
+        "note",
+        "notes",
+        "remark",
+        "remarks",
+        "graph",
+        "image",
+        "plot",
+        "url",
+        "link",
+        "description",
+    }
+)
+
 # A text column where at least this fraction of entries parse as numbers is a numeric
 # column carrying stray text ("<0.1", "BLQ"), and the entries that do not parse are flagged
 MOSTLY_NUMERIC_FRACTION = 0.5
@@ -1000,6 +1069,18 @@ def noise_floor(
     return NoiseFloor(target, keys, log_scale, sd, total_sd, len(replicates), int(replicates["n"].sum()), replicates)
 
 
+def _column_tokens(name: str) -> set:
+    """Split a snake_case or camelCase column name into lowercase alphanumeric tokens."""
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name))
+    return {tok for tok in re.split(r"[^a-z0-9]+", spaced.lower()) if tok}
+
+
+def _is_modeling_context_column(name: str) -> bool:
+    """Whether a column name signals units, assay/study conditions, or provenance."""
+    tokens = _column_tokens(name)
+    return bool(tokens & MODELING_CONTEXT_TOKENS) and not bool(tokens & NON_MODELING_TOKENS)
+
+
 def _exact_copies(df: pd.DataFrame) -> pd.Series:
     """Rows identical in every column to an earlier one; none when a column holds unhashable values."""
     hashable = all(all(map(pd.api.types.is_hashable, df[c].dropna())) for c in df.columns)
@@ -1022,12 +1103,15 @@ class DataQuality:
             column, q1, median, q3, the whiskers (the extreme values inside the fence), the
             fence, and whether it was set on log10 values.
         noise (Optional[NoiseFloor]): The target's noise floor, when a target and a key were given.
+        readiness (Optional[ModelReadiness]): Cheap-model readiness diagnostics and suspect-row
+            triage, when a target and either `features` or a SMILES column were available.
     """
 
     findings: pd.DataFrame
     rows: pd.DataFrame
     boxes: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=BOX_COLUMNS))
     noise: Optional[NoiseFloor] = None
+    readiness: Optional["ModelReadiness"] = None
 
 
 def data_quality(
@@ -1038,14 +1122,20 @@ def data_quality(
     log_scale: Optional[bool] = None,
     outlier_scale: float = 3.0,
     max_rows: int = 1000,
+    features: Optional[List[str]] = None,
+    smiles_col: Optional[str] = "smiles",
+    metadata_cols: Optional[List[str]] = None,
+    readiness: bool = True,
 ) -> DataQuality:
     """Check a DataFrame for the problems that corrupt whatever is built on it.
 
     Per column: `missing` values, `non_finite` (infinite) numbers, `unparseable` text in a
     mostly numeric column, `outliers` beyond the quartiles, and `constant` columns. Per
     frame: `duplicate_key` and `duplicate_rows`. With a `target`, the `target_health`
-    checks (censoring, discretization, pileup, skew, range) are appended, and its noise
-    floor is estimated from the keys measured more than once (see `noise_floor`).
+    checks (censoring, discretization, pileup, skew, range) are appended, its noise floor
+    is estimated from keys measured more than once (see `noise_floor`), and — when
+    `features` or a SMILES column is present — `model_readiness` runs cheap out-of-fold
+    base models plus Proximity to evaluate learnable signal and triage suspect rows.
 
     Only problems are reported, so an empty `findings` frame is a clean bill.
 
@@ -1056,16 +1146,32 @@ def data_quality(
         target (Optional[str]): Regression target column to run `target_health` on.
         replicate_key (Union[str, List[str], None]): Column(s) naming what the target measures,
             for its noise floor. Defaults to `key`.
-        log_scale (Optional[bool]): Measure the noise floor on log10 values (see `noise_floor`).
+        log_scale (Optional[bool]): Measure the noise floor and model readiness on log10 values.
         outlier_scale (float): Multiple of the interquartile range beyond the quartiles
             that counts as an outlier. Defaults to 3.0. A positive, strongly skewed column
             is fenced on its log10 values.
         max_rows (int): Most rows listed per finding. Defaults to 1000.
+        features (Optional[List[str]]): Feature columns for `model_readiness`. When omitted
+            and `smiles_col` is present, fingerprints + fast RDKit descriptors are used.
+        smiles_col (Optional[str]): SMILES column for `model_readiness` and chemical
+            neighborhood similarity. Defaults to `"smiles"`.
+        metadata_cols (Optional[List[str]]): Extra metadata columns to check for systematic
+            OOF residual shifts in `model_readiness`.
+        readiness (bool): Whether to run `model_readiness` when `target` and `features`/SMILES
+            are available. Defaults to True.
 
     Returns:
         DataQuality: The findings and the rows behind them.
     """
     key_cols = [key] if isinstance(key, str) else list(key or [])
+    rep_cols = [replicate_key] if isinstance(replicate_key, str) else list(replicate_key or [])
+    modeling_context = target is not None or features is not None
+    direct_cols = set(key_cols) | set(rep_cols)
+    if target:
+        direct_cols.add(target)
+    if modeling_context and smiles_col and smiles_col in df.columns:
+        direct_cols.add(smiles_col)
+    explicit_modeling_cols = set(features or []) | set(metadata_cols or [])
     if not key_cols:
         log.warning("data_quality: no key given, offending rows are listed by index")
     ids = df[key_cols] if key_cols else pd.DataFrame({"index": df.index}, index=df.index)
@@ -1099,8 +1205,19 @@ def data_quality(
         values = df[col]
         missing = values.isna()
         if missing.any():
-            serious = col in key_cols or missing.mean() >= MISSING_WARN_FRACTION
-            add("missing", col, "warn" if serious else "info", missing, "rows with no value")
+            if not modeling_context:
+                serious = col in key_cols or missing.mean() >= MISSING_WARN_FRACTION
+                detail = "rows with no value"
+            elif col in direct_cols:
+                serious = True
+                detail = "rows with no value"
+            elif col in explicit_modeling_cols or _is_modeling_context_column(col):
+                serious = missing.mean() >= MISSING_WARN_FRACTION
+                detail = "rows with no value"
+            else:
+                serious = False
+                detail = "rows with no value (non-modeling column)"
+            add("missing", col, "warn" if serious else "info", missing, detail)
         present = values[~missing]
         if all(map(pd.api.types.is_hashable, present)):
             hashable_cols.append(col)
@@ -1156,10 +1273,12 @@ def data_quality(
         add("duplicate_rows", None, "warn", identical, detail, fields(identical, list(df.columns)), ["value"])
 
     findings_df = pd.DataFrame(findings, columns=["check", "column", "severity", "count", "value", "detail"])
+    findings_df["count"] = findings_df["count"].astype("Int64")
     if target:
         health = target_health(df, target)
-        health = health[health["check"] != "missing"].assign(column=target, count=pd.NA)
-        findings_df = pd.concat([findings_df, health[findings_df.columns]], ignore_index=True)
+        health = health[health["check"] != "missing"].assign(column=target, count=pd.Series(pd.NA, dtype="Int64"))
+        parts = [f for f in (findings_df, health[findings_df.columns]) if not f.empty]
+        findings_df = pd.concat(parts, ignore_index=True) if parts else findings_df
     findings_df["count"] = findings_df["count"].astype("Int64")
     order = findings_df["severity"].map(SEVERITY_ORDER)
     findings_df = findings_df.loc[order.sort_values(kind="stable").index].reset_index(drop=True)
@@ -1169,8 +1288,29 @@ def data_quality(
     noise = None
     if target and (replicate_key or key_cols):
         noise = noise_floor(df, target, replicate_key or key_cols, log_scale=log_scale)
+
+    readiness_result = None
+    if readiness and target and target in df.columns:
+        has_smiles = bool(smiles_col and smiles_col in df.columns and df[smiles_col].dropna().astype(str).ne("").any())
+        if features or has_smiles:
+            from workbench.algorithms.models.model_readiness import MIN_READINESS_ROWS, model_readiness
+
+            target_vals = pd.to_numeric(df[target], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            if int(np.isfinite(target_vals).sum()) >= MIN_READINESS_ROWS:
+                readiness_result = model_readiness(
+                    df,
+                    target=target,
+                    key=key,
+                    features=features,
+                    smiles_col=smiles_col,
+                    log_scale=log_scale,
+                    metadata_cols=metadata_cols,
+                )
+
     boxes_df = pd.DataFrame(boxes, columns=BOX_COLUMNS)
-    return DataQuality(findings=findings_df, rows=rows[row_columns], boxes=boxes_df, noise=noise)
+    return DataQuality(
+        findings=findings_df, rows=rows[row_columns], boxes=boxes_df, noise=noise, readiness=readiness_result
+    )
 
 
 def shorten_values(df: pd.DataFrame, max_length: int = 100) -> pd.DataFrame:

@@ -158,9 +158,7 @@ def test_cli_pk_panel_and_stdout_isolation(monkeypatch, tmp_path):
 
 def test_scoring_server_and_thin_client():
     mock_ep = MagicMock()
-    mock_ep.fast_inference.return_value = pd.DataFrame(
-        {"prediction": [-3.0, -5.0], "prediction_std": [0.1, 0.2]}
-    )
+    mock_ep.fast_inference.return_value = pd.DataFrame({"prediction": [-3.0, -5.0], "prediction_std": [0.1, 0.2]})
     spec = ObjectiveSpec("ksol-reg-chemprop", direction="max", low=-6.0, high=-2.5, uq_scale=1.0)
     with patch("workbench_scorer.Endpoint", return_value=mock_ep):
         scorer = WorkbenchScorer([spec], anchor_smiles=["c1ccccc1"], min_anchor_sim=0.35)

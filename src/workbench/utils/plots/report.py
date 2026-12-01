@@ -314,6 +314,11 @@ def head(fig: plt.Figure, kicker: str, title: str, sub: Optional[str] = None, ta
     body at.
     """
     title, size = _clean(title), 25.0
+    tag_room = text_width(_clean(tag).upper(), 7.6, HEADING_FONT) + 0.014 if tag else 0.0
+    room = (R - L) - tag_room
+    title_w = text_width(title, size, HEADING_FONT)
+    if title_w > room > 0:
+        size = max(13.0, size * room / title_w)
     fig.text(
         L,
         0.962,

@@ -13,7 +13,8 @@ A report is a file on someone's disk, so the path is the user's call. Their repo
 before building and check it does not exist:
 
 ```python
-out_pdf = os.path.join(ConfigManager().get_config("BOSCO_REPORT_DIR"), "mouse_pk_intake.pdf")
+report_dir = ConfigManager().get_config("BOSCO_REPORT_DIR")  # None if not configured — ask the user
+out_pdf = os.path.join(report_dir, "mouse_pk_intake.pdf")
 print(out_pdf, "| exists already?", os.path.exists(out_pdf))
 ```
 
@@ -39,7 +40,7 @@ report.save(out_pdf)
 | section | takes | shows |
 |---|---|---|
 | `sections.comparison` | `compare_keyed(left, right, on=...)` | how rows were compared, a Venn of the overlap, what is fine and what needs a look, then the rows to look at |
-| `sections.data_quality` | `data_quality(df, key=...)` | findings worst first beside a box plot per column with outliers, the target's noise floor, then the rows behind each warning |
+| `sections.data_quality` | `data_quality(df, key=...)` | findings worst first beside a box plot per column with outliers, the target's noise floor, model readiness (OOF scatter, learning curve, suspect compounds), then the rows behind each warning |
 | `sections.performance` | a predictions frame | metric tiles, predicted vs measured, error histogram, breakout by a column, largest errors |
 | `sections.archive` | `Archive.read(...)` | where the Archive is, files read and unreadable, the reasons |
 
@@ -78,11 +79,22 @@ Section options worth knowing:
   also says when a few keys carry the pooled SD (`concentrated`, beside `median_sd`), when the
   spread moves with the value (`trend`), and withholds the ceiling when repeats disagree more
   than the whole target spreads (`exceeds_spread`): the replicated keys are not representative.
+- `data_quality(..., target=..., features=..., smiles_col=..., metadata_cols=...)` also runs
+  `model_readiness` automatically when `features` or a `smiles` column is present (`N >= 25`),
+  adding a **Model readiness** subsection with XGBoost MSE/Huber, Ridge, and kNN probes, the
+  local R² ceiling, OOF predicted-vs-measured and learning-curve plots, metadata residual
+  shifts, and suspect compounds (`unit_suspect`, `label_suspect`). Published frames:
+  `<name>_readiness_findings`, `<name>_readiness_probes`, `<name>_readiness_rows`,
+  `<name>_readiness_suspects`, and `<name>_readiness_metadata`. Call `model_readiness(df, target, ...)`
+  in `workbench.algorithms.models.model_readiness` for the analysis alone, or pass
+  `readiness=False` to skip it.
 - `about=` on `data_quality` and `performance` names the artifact the frame came from, so the
-  report's notes on it show there. A comparison is about both its sides.
+  report's notes on it show there. Keep section `title=` concise (~40 chars) and put full
+  artifact names in `about=` or `filters=`. A comparison is about both its sides.
 
-An endpoint's performance is one call: `model_performance_report(endpoint_name, df, out_pdf, by=..., key=...)`
-from `workbench.reports.model_performance`.
+One-call helpers:
+- `model_performance_report(endpoint_name, df, out_pdf, by=..., key=...)` from `workbench.reports.model_performance`
+- `data_quality_report(df, out_pdf, key=..., target=..., features=...)` from `workbench.reports.data_quality`
 
 ## Notes
 
@@ -170,7 +182,7 @@ fit and save are done by the report.
 The section charts work on their own, each taking an optional `ax`:
 `workbench.utils.plots.performance` (`pred_vs_actual`, `residuals`, `breakout_bars`) and
 `workbench.utils.plots.data` (`overlap_venn`, `one_sided_bars`, `quality_list`, `outlier_box`,
-`replicate_spread`).
+`replicate_spread`, `readiness_oof`, `readiness_learning_curve`).
 
 ## Writing a report that reads
 
@@ -178,10 +190,25 @@ The section charts work on their own, each taking an optional `ax`:
   next, method late, detail last.
 - **Lead with a picture.** A section opens with a chart; a table backs it up.
 - **Every count has its rows.** Publish the frame behind it; the sections do.
+- **Table length rule (15 / 10):** If a table has 15 or fewer rows, show the whole table. If it
+  has more than 15 rows, show only 10 rows and print the `DFStore` location for the full table
+  underneath (`flow.table(..., frame=..., count=len(df))`).
+- **Missing data severity:** Highlight missing values as `warn` only when they directly or
+  indirectly impact modeling (keys, target, SMILES, features, units, assay conditions, source/batch
+  metadata); report missingness on carried-along non-modeling columns (comments, graphs, salts,
+  unrelated sibling endpoints) concisely as `info`.
 - **State every filter** in `filters=`; a reader who does not know one was applied reads every
   count wrong.
 - **Define every metric in the document**, with a sentence on how to read a value ("GMFE 1.5
-  means the typical point is off by 50% either way").
+  means the typical point is off by 50% either way"). When a report uses domain, PK, or statistical
+  jargon (`dex`, `GMFE`, `mpk`, `gmean`, `Butina`, `ABT`, etc.) that a lay reader may not know,
+  add a **Definitions** page at the end as `Section(pages=[...], frames={}, summary=None)` — it
+  gets a bookmark without crowding Page 1's summary cards, and stays out of `DFStore` (`DFStore`
+  is for data frames, not static prose).
+- **Render equations as mathtext.** Never leave formulas in prose or tables as raw ASCII carets
+  and slashes (`10^MAE`, `F = (AUC_po / Dose_po) / ...`); render display equations in STIX with
+  `report.equation(fig, y, tex)` (wrapped in `flow.block(...)` inside a `Paginator`) and use
+  mathtext for mathematical axis labels.
 - **Titles state conclusions**, left-aligned: "Fit quality degrades with flag load", not
   "GMFE vs flags".
 - **Short prose.** About four lines per block, with a label and a number or figure beside it.

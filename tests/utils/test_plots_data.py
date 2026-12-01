@@ -16,6 +16,8 @@ from workbench.utils.plots.data import (  # noqa: E402
     overlap_venn,
     quality_list,
     quality_counts,
+    readiness_learning_curve,
+    readiness_oof,
 )
 
 
@@ -107,6 +109,20 @@ def test_the_quality_list_colours_a_warned_columns_count():
     assert counts["1"] != counts["2"]  # a is missing one value (minor), b holds infinities (a warning)
 
 
+def test_quality_counts_ranks_warned_columns_ahead_of_info_columns():
+    df = pd.DataFrame(
+        {
+            "id": [f"c{i}" for i in range(40)],
+            "y": np.arange(40.0),
+            "vehicle": ["PEG"] * 40,
+            "comment": [None] * 40,
+        }
+    )
+    df.loc[:5, "vehicle"] = None  # 6 missing -> warn (indirect modeling condition)
+    table = quality_counts(data_quality(df, key="id", target="y", readiness=False))
+    assert list(table.index) == ["vehicle", "comment"]
+
+
 def test_the_quality_list_is_empty_for_a_clean_frame():
     df = pd.DataFrame({"id": ["a", "b", "c", "d"], "x": [1.0, 2.0, 3.0, 4.0]})
     assert not quality_list(data_quality(df, key="id")).axes[0].texts
@@ -141,3 +157,20 @@ def test_the_outlier_box_counts_every_outlier_when_only_some_are_listed():
     total = int(result.findings.set_index("check").loc["outliers", "count"])
     ax = outlier_box(result, "x").axes[0]
     assert total > 1 and ax.get_xlabel().startswith(f"{total} outside, 1 drawn")
+
+
+def test_readiness_plots_render_oof_and_learning_curve():
+    from workbench.algorithms.models.model_readiness import model_readiness
+
+    rng = np.random.default_rng(4)
+    n = 90
+    x1, x2 = rng.normal(0, 1, n), rng.normal(0, 1, n)
+    df = pd.DataFrame({"id": [f"c{i}" for i in range(n)], "x1": x1, "x2": x2, "y": 2 * x1 - x2 + rng.normal(0, 0.2, n)})
+    df.loc[0, "y"] += 15.0
+    mr = model_readiness(df, target="y", key="id", features=["x1", "x2"], n_scrambles=2)
+
+    fig_oof = readiness_oof(mr, title="OOF")
+    fig_lc = readiness_learning_curve(mr, title="LC")
+    assert fig_oof.axes[0].get_title(loc="left") == "OOF"
+    assert fig_lc.axes[0].get_title(loc="left") == "LC"
+    assert len(fig_lc.axes[0].lines) >= 2

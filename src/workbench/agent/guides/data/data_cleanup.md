@@ -9,8 +9,9 @@ predicted-vs-actual scatter plot.
 | step | finds |
 |---|---|
 | `tag_molecules` + `filter_by_tags` | records fingerprints can't represent |
-| `data_quality(df, key=...)` | missing, infinite, unparseable, outlying and duplicated values, with the rows |
+| `data_quality(df, key=..., target=...)` | missing, infinite, unparseable, outlying, duplicated values, noise floor, and `ModelReadiness` |
 | `target_health(df, target)` | censored / discretized / skewed target column |
+| `model_readiness(df, target, ...)` | cheap-model CV probes, local R² ceiling, learning curve, metadata shifts, suspect-row triage |
 | `land.duplicates()` | same structure, different answer |
 | `land.cliffs()` | steep target change between distinct neighbors |
 | `land.isolated()` | chemistry with no support in the set |
@@ -79,8 +80,32 @@ result.rows          # one row per offending cell: the key, check, column, value
 ```
 
 `unparseable` is the one that bites on collected data: text such as `<0.1` or `BLQ` in a
-column that is otherwise numbers. An empty `findings` frame is a clean bill. With `target`
-it appends the `target_health` checks from step 1.
+column that is otherwise numbers. An empty `findings` frame is a clean bill. When `target`
+or `features` is given, missing values are scored by modeling impact: keys, `replicate_key`,
+`target`, and `smiles` warn on any missing value; `features`, `metadata_cols`, and
+unit/condition/provenance columns (e.g. `unit`, `dose`, `route`, `vehicle`, `species`,
+`source`, `date`) warn at ≥ 5%; carried-along non-modeling columns (comments, graphs, salts,
+unrelated sibling endpoints) are reported concisely as `info`. With `target` it also appends
+the `target_health` checks from step 1, estimates the replicate `noise_floor`, and — whenever
+`features` or a `smiles` column is present (and `N >= 25`) — attaches a `ModelReadiness`
+result at `result.readiness` (pass `readiness=False` to skip).
+
+```python
+from workbench.algorithms.models.model_readiness import model_readiness
+
+mr = model_readiness(df, target="logd", key="compound_id")  # SMILES-only or pass features=[...]
+mr.verdict          # concise headline ("strong signal", "collapses toward the mean", ...)
+mr.findings         # signal, outlier_loss, scale_gain, local_noise, sparsity, metadata_shift, suspects
+mr.probes           # 5-fold OOF XGBoost MSE, XGBoost Huber, Ridge, kNN (+ alternate scale)
+mr.suspects         # unit_suspect and label_suspect rows, worst oof_z first
+mr.metadata_shifts  # low-cardinality columns / years whose OOF residuals shift systematically
+```
+
+`ModelReadiness` answers *"is my data ready for modeling, and why does a model struggle?"*:
+- **MSE vs. Huber / log10** catches extreme outliers poisoning squared loss or an unmodeled log scale.
+- **Local R² ceiling** (`1 - (local_sd / global_sd)^2`) bounds achievable R² from 1-NN variance even without replicate keys.
+- **Learning curve + Y-scrambling** separates pure noise, data scarcity (curve still rising), and noise ceilings (curve flat).
+- **Compound triage** splits high-error rows into `unit_suspect` (power-of-10 ratios), `label_suspect` (tight consistent neighborhood + multi-model agreement), `noisy_pocket` (neighbors disagree too), and `sparse_ood` (isolated chemistry).
 
 To check a frame against one that already exists (a collected set against a `DataSource`,
 two versions of a `FeatureSet`):

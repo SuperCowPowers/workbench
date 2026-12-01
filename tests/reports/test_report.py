@@ -817,6 +817,61 @@ def test_noise_floor_withholds_the_ceiling_when_repeats_outspread_the_target(tmp
     assert "no R² ceiling follows" in text and "rough estimate" in text
 
 
+def test_data_quality_section_reports_model_readiness(tmp_path):
+    rng = np.random.default_rng(7)
+    n = 120
+    x1, x2 = rng.normal(0, 1, n), rng.normal(0, 1, n)
+    source = rng.choice(["lab_a", "lab_b"], size=n)
+    y = 2.0 * x1 - 1.5 * x2 + np.where(source == "lab_b", 3.0, 0.0) + rng.normal(0, 0.2, n)
+    df = pd.DataFrame({"id": [f"c{i}" for i in range(n)], "x1": x1, "x2": x2, "source": source, "y": y})
+    df.loc[0, "y"] += 18.0
+    dq = data_quality(df, key="id", target="y", features=["x1", "x2"])
+    section = sections.data_quality(dq)
+    report = Report("Readiness").add(section)
+
+    assert report.save(tmp_path / "readiness.pdf", publish=False) == CLEAN
+    text = " ".join(page_text(report))
+    assert "Model readiness:" in text
+    assert "READINESS DIAGNOSTICS" in text
+    assert "METADATA RESIDUAL SHIFTS" in text
+    assert "quality_readiness_findings" in section.frames
+    assert "quality_readiness_probes" in section.frames
+    assert "quality_readiness_rows" in section.frames
+    assert "quality_readiness_metadata" in section.frames
+
+
+def test_data_quality_report_helper_writes_clean_pdf(tmp_path):
+    from workbench.reports.data_quality import data_quality_report
+
+    rng = np.random.default_rng(11)
+    n = 60
+    x1, x2 = rng.normal(0, 1, n), rng.normal(0, 1, n)
+    df = pd.DataFrame({"id": [f"c{i}" for i in range(n)], "x1": x1, "x2": x2, "y": 2 * x1 - x2 + rng.normal(0, 0.2, n)})
+    out = tmp_path / "dq.pdf"
+    report = data_quality_report(
+        df, out, title="Helper check", key="id", target="y", features=["x1", "x2"], publish=False
+    )
+    assert out.exists() and out.stat().st_size > 0
+    assert "Model readiness:" in " ".join(page_text(report))
+
+
+def test_section_tables_follow_the_15_10_length_rule():
+    left_12 = predictions(24)
+    right_12 = left_12.iloc[12:].copy()  # 12 left_only rows -> <= 15, show all 12
+    rep_12 = Report("Twelve").add(sections.comparison(compare_keyed(left_12, right_12, on="id", values=["cmax"])))
+    rep_12._published = True
+    text_12 = rows_to_look_at(rep_12)
+    assert "c11 |" in text_12 and "All 12 rows: DFStore" in text_12 and "Showing" not in text_12
+
+    left_20 = predictions(40)
+    right_20 = left_20.iloc[20:].copy()  # 20 left_only rows -> > 15, show 10
+    rep_20 = Report("Twenty").add(sections.comparison(compare_keyed(left_20, right_20, on="id", values=["cmax"])))
+    rep_20._published = True
+    text_20 = rows_to_look_at(rep_20)
+    assert "c9 |" in text_20 and "c10 |" not in text_20
+    assert "Showing the first 10 of 20. All 20 rows: DFStore" in text_20
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-q", "--no-cov"])
 

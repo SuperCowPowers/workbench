@@ -5,10 +5,11 @@ Report publishes them so a reader can look the rest up.
 """
 
 import textwrap
-from typing import Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
 import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
 
 from workbench.reports.paginator import LABEL, TABLE_HEAD, TABLE_ROW, Paginator, Panel
 from workbench.reports.report import Report, Section, Summary
@@ -19,17 +20,19 @@ from workbench.utils.plots import data as data_charts
 from workbench.utils.plots import performance as charts
 from workbench.utils.plots import report as pages
 
-# Rows of a detail frame shown on a page; the rest are in the published frame
-EXAMPLE_ROWS = 8
+if TYPE_CHECKING:
+    from workbench.algorithms.models.model_readiness import ModelReadiness
+
+# Table sampling rule: show every row when a table holds at most SHOW_ALL_MAX rows;
+# when it holds more, show EXAMPLE_ROWS and point to the full published frame in DFStore.
+SHOW_ALL_MAX = 15
+EXAMPLE_ROWS = 10
 
 # Columns whose outliers get a box plot on the data quality page
 OUTLIER_BOXES = 3
 
 # Beside the box plots: where they start, the pitch between them, and the most findings listed
 BOXES_X, BOX_PITCH, FINDINGS_BESIDE_BOXES = 0.58, 0.115, 12
-
-# Rows shown behind each data quality warning
-EXAMPLE_ROWS_PER_WARNING = 10
 
 # A noise floor's spread is said to move with the value at a Spearman correlation this far from zero
 NOISE_TREND = 0.3
@@ -75,8 +78,42 @@ def _clip(value, width: int) -> str:
     return text if len(text) <= width else text[: width - 3] + "..."
 
 
-def _rows(df: pd.DataFrame, columns: List[str], limit: int = EXAMPLE_ROWS, width: int = 28) -> List[List[str]]:
-    return [[_clip(_num(v), width) for v in row] for row in df[columns].head(limit).itertuples(index=False)]
+def _table_limit(n: int, cap: int = EXAMPLE_ROWS, show_all_max: int = SHOW_ALL_MAX) -> int:
+    """Show all rows when a table has at most `show_all_max` rows; otherwise cap at `cap`."""
+    return n if n <= show_all_max else cap
+
+
+def _rows(df: pd.DataFrame, columns: List[str], limit: Optional[int] = None, width: int = 28) -> List[List[str]]:
+    take = _table_limit(len(df)) if limit is None else limit
+    return [[_clip(_num(v), width) for v in row] for row in df[columns].head(take).itertuples(index=False)]
+
+
+def _sample_warning_rows(behind: pd.DataFrame) -> pd.DataFrame:
+    """Apply the 15/10 rule to warning example rows, preferring non-missing checks and mixing groups round-robin."""
+    limit = _table_limit(len(behind))
+    if len(behind) <= limit:
+        return behind
+    # Put high-signal row defects (duplicate_key, unparseable, non_finite) ahead of blank missing-value rows
+    ordered = behind.assign(_is_missing=(behind["check"] == "missing").astype(int)).sort_values(
+        "_is_missing", kind="stable"
+    )
+    groups = [
+        grp.drop(columns="_is_missing") for _, grp in ordered.groupby(["check", "column"], sort=False, dropna=False)
+    ]
+    picked = []
+    pos = 0
+    while len(picked) < limit:
+        added = False
+        for grp in groups:
+            if pos < len(grp):
+                picked.append(grp.iloc[pos])
+                added = True
+                if len(picked) >= limit:
+                    break
+        if not added:
+            break
+        pos += 1
+    return pd.DataFrame(picked)
 
 
 def performance(
@@ -188,7 +225,7 @@ def performance(
             flow.where(breakout_frame, len(breakout))
         flow.label("Largest errors")
         columns = list(detail.columns)
-        flow.table(columns, _rows(detail, columns, limit=10), frame=rows_frame, count=len(detail))
+        flow.table(columns, _rows(detail, columns), frame=rows_frame, count=len(detail))
         return flow.figs
 
     if log:
@@ -243,12 +280,24 @@ def data_quality(
     verdict = " and ".join(f"{count} {one if count == 1 else many}" for count, one, many in counted) + "."
     verdict = verdict if warnings or minor else "No problems found."
 
-    # Only some warnings have rows behind them (target checks describe the column as a whole)
-    warned = findings.loc[findings["severity"] == "warn", ["check", "column"]]
+    # Only some warnings have rows behind them (target checks describe the column as a whole).
+    # Also skip 100%-missing columns from the per-row sample table: listing 10 blank IDs for an
+    # entirely empty column adds pages of noise and hides real row-level defects like duplicates.
+    warn_findings = findings[findings["severity"] == "warn"]
+    all_missing = (warn_findings["check"] == "missing") & warn_findings["value"].astype(str).str.contains(
+        "(100.0%)", regex=False
+    )
+    warned = warn_findings.loc[~all_missing, ["check", "column"]]
     behind = rows.merge(warned, on=["check", "column"])
     has_examples = not behind.empty
     noise = result.noise
+    readiness = result.readiness
     replicates_frame = f"{name}_replicates"
+    readiness_findings_frame = f"{name}_readiness_findings"
+    readiness_probes_frame = f"{name}_readiness_probes"
+    readiness_rows_frame = f"{name}_readiness_rows"
+    readiness_suspects_frame = f"{name}_readiness_suspects"
+    readiness_meta_frame = f"{name}_readiness_metadata"
 
     def build(report: Report):
         flow = Paginator(report, title, verdict)
@@ -256,6 +305,14 @@ def data_quality(
         if findings.empty:
             if noise is not None:
                 _noise_floor(flow, noise, replicates_frame)
+            if readiness is not None:
+                _model_readiness(
+                    flow,
+                    readiness,
+                    readiness_findings_frame,
+                    readiness_rows_frame,
+                    readiness_meta_frame,
+                )
             return flow.figs
         boxed = list(result.boxes["column"].head(OUTLIER_BOXES))
         shown = findings.drop(columns="count").fillna("")
@@ -263,10 +320,11 @@ def data_quality(
             shown = shown.assign(detail=shown["detail"].map(lambda d: _clip(d, 50)))
             columns = ["check", "column", "severity", "value", "detail"]
             flow.label("Findings, worst first")
-            flow.table(columns, _rows(shown, columns, limit=30, width=60), frame=findings_frame, count=len(findings))
+            flow.table(columns, _rows(shown, columns, width=60), frame=findings_frame, count=len(findings))
         else:  # the findings on the left, a box per column with outliers on the right
             columns = ["check", "column", "severity", "value"]
-            listed = _rows(shown, columns, limit=FINDINGS_BESIDE_BOXES, width=24)
+            cap_beside = _table_limit(len(shown), cap=EXAMPLE_ROWS, show_all_max=FINDINGS_BESIDE_BOXES)
+            listed = _rows(shown, columns, limit=cap_beside, width=24)
             box_height = 0.2
 
             def beside(fig, y):
@@ -274,7 +332,7 @@ def data_quality(
                 below = pages.table(fig, y - LABEL, columns, listed, x1=BOXES_X - 0.04)
                 for place, column in enumerate(boxed):
                     ax = fig.add_axes([BOXES_X + 0.03 + BOX_PITCH * place, y - 0.02 - box_height, 0.07, box_height])
-                    data_charts.outlier_box(result, column, column, ax=ax)
+                    data_charts.outlier_box(result, column, _clip(column, 12), ax=ax)
                 return min(below, y - 0.02 - box_height - 0.06)
 
             table_height = LABEL + TABLE_HEAD + len(listed) * TABLE_ROW
@@ -282,12 +340,19 @@ def data_quality(
             flow.where(findings_frame, len(findings), shown=len(listed))
         if noise is not None:
             _noise_floor(flow, noise, replicates_frame)
+        if readiness is not None:
+            _model_readiness(
+                flow,
+                readiness,
+                readiness_findings_frame,
+                readiness_rows_frame,
+                readiness_meta_frame,
+            )
         if has_examples:
-            each = EXAMPLE_ROWS_PER_WARNING
-            picks = behind.groupby(["check", "column"], sort=False, dropna=False).head(each)
+            picks = _sample_warning_rows(behind)
             columns = ["check", "column"] + key_cols + ["value"]
-            flow.heading(f"Rows to look at: up to {each} behind each warning")
-            # Say rows were held back only when a warning has more than are shown
+            flow.heading("Rows to look at")
+            # Say rows were held back only when warnings hold more rows than are shown
             held_back = len(picks) < len(behind)
             cells = _rows(picks.fillna(""), columns, limit=len(picks), width=90)
             flow.table(columns, cells, frame=rows_frame, count=len(rows), sample=held_back)
@@ -295,21 +360,40 @@ def data_quality(
 
     headline = verdict
     if len(per_column):
-        headline += f" {per_column.idxmax()} has the most flagged rows ({int(per_column.max()):,})."
-    stats = [("Warnings", warnings), ("Minor", minor), ("Cells flagged", f"{flagged:,}")]
-    if noise is not None and noise.groups:
+        top_col, top_count = per_column.index[0], int(per_column.iloc[0])
+        if top_count == int(per_column.max()):
+            headline += f" {top_col} has the most flagged rows ({top_count:,})."
+        else:
+            headline += f" Largest warning: {top_col} ({top_count:,} rows)."
+    if readiness is not None:
+        headline += f" Model readiness: {readiness.verdict}."
+    has_noise = noise is not None and noise.groups
+    stats = [("Warnings", warnings), ("Minor", minor)]
+    if not (has_noise and readiness is not None):
+        stats.append(("Cells flagged", f"{flagged:,}"))
+    if has_noise:
         stats.append(("Noise floor", f"{noise.fold:.2g}x" if noise.log else f"SD {noise.sd:.3g}"))
+    if readiness is not None:
+        stats.append(("XGB R²", _num(readiness.xgb_r2)))
     card = Summary(
         title,
         headline,
         stats,
         (lambda ax: data_charts.quality_list(result, most=4, ax=ax)) if len(per_column) else None,
         hero=(str(warnings), "warning" if warnings == 1 else "warnings"),
-        needs_action=bool(warnings),
+        needs_action=bool(warnings) or bool(readiness is not None and readiness.has_warnings),
     )
     frames = {findings_frame: findings, rows_frame: rows}
-    if noise is not None and noise.groups:
+    if has_noise:
         frames[replicates_frame] = noise.replicates
+    if readiness is not None:
+        frames[readiness_findings_frame] = readiness.findings
+        frames[readiness_probes_frame] = readiness.probes
+        frames[readiness_rows_frame] = readiness.rows
+        if not readiness.suspects.empty:
+            frames[readiness_suspects_frame] = readiness.suspects
+        if not readiness.metadata_shifts.empty:
+            frames[readiness_meta_frame] = readiness.metadata_shifts
     return Section(pages=[build], frames=frames, summary=card, about=about)
 
 
@@ -378,13 +462,292 @@ def _noise_floor(flow: Paginator, noise: NoiseFloor, frame: str) -> None:
     flow.where(frame, noise.groups)
 
 
+# Triage category styling & copy matching `readiness_oof` scatter markers/colors:
+# (category, label, accent_color, tint_fill, border_color, key_blurb, section_blurb)
+TRIAGE_META = [
+    (
+        "unit_suspect",
+        "Unit suspect",
+        pages.ACCENTS[3],
+        "#FDF2F4",
+        "#F3C6CF",
+        "~10x/100x off model & neighbors; check units or dose",
+        "Target sits a power of 10 from both OOF prediction and close neighbors — "
+        "check unit conversion, dilution factor, or dose scaling.",
+    ),
+    (
+        "label_suspect",
+        "Label suspect",
+        pages.ACCENTS[2],
+        "#FEF7EC",
+        "#F4D5A6",
+        "High error inside a tight, self-consistent neighborhood",
+        "High OOF error where close structural neighbors tightly agree on another value — "
+        "inspect assay record, structure/salt, or study arm.",
+    ),
+    (
+        "noisy_pocket",
+        "Noisy pocket",
+        pages.ACCENTS[4],
+        "#F5F2FD",
+        "#D7C8F6",
+        "Close neighbors also disagree strongly with each other",
+        "High OOF error in a chemical pocket where close neighbors also scatter widely — "
+        "reflects local assay noise or a steep activity cliff.",
+    ),
+    (
+        "sparse_ood",
+        "Sparse OOD",
+        pages.ACCENTS[0],
+        "#EFF8F7",
+        "#BBE2DD",
+        "Isolated chemistry with weak nearest-neighbor support",
+        "High OOF error on an isolated compound far from training neighbors — "
+        "unsupported out-of-domain prediction rather than a label defect.",
+    ),
+    (
+        "model_miss",
+        "Model miss",
+        "#64748B",
+        "#F6F7F9",
+        "#DCE1E7",
+        "High error without neighborhood consensus",
+        "High OOF error where the neighborhood is too sparse or mixed to assign a specific data defect.",
+    ),
+]
+
+
+def _model_readiness(
+    flow: Paginator,
+    readiness: "ModelReadiness",
+    findings_frame: str,
+    rows_frame: str,
+    meta_frame: str,
+) -> None:
+    """The model readiness part of a data quality section: probes, ceiling, hero OOF triage, and colored breakdowns."""
+    flow.heading(f"Model readiness: {readiness.verdict}")
+    ceiling = f"{readiness.local_r2_ceiling:.2f}" if np.isfinite(readiness.local_r2_ceiling) else "none"
+    tiles = [
+        ("XGB R²", _num(readiness.xgb_r2)),
+        ("Huber R²", _num(readiness.huber_r2)),
+        ("Ridge R²", _num(readiness.ridge_r2)),
+        ("kNN R²", _num(readiness.knn_r2)),
+        ("Local ceiling", ceiling),
+        ("Suspects", f"{len(readiness.suspects):,}"),
+    ]
+    flow.tiles(tiles)
+
+    # Readiness narrative + metric glossary paired with the learning curve on the right
+    slope = readiness.learning_slope
+    if np.isfinite(slope) and slope >= 0.08:
+        lc_title = f"Curve still climbing (+{slope:.2f} R² from 50% N)"
+    elif np.isfinite(readiness.local_r2_ceiling) and readiness.best_probe_r2 >= readiness.local_r2_ceiling - 0.12:
+        lc_title = f"Near local ceiling ({readiness.local_r2_ceiling:.2f})"
+    else:
+        lc_title = f"Flat learning curve (Y-scramble {readiness.y_scramble_r2:.2f})"
+
+    summary_text = readiness.summary_text()
+    glossary = (
+        "OOF predictions are 5-fold out-of-fold; Y-scramble shuffles the target to measure chance R²; "
+        "local ceiling is 1 - (1-NN SD / global SD)²; eta² is the share of residual variance explained by group."
+    )
+    chart_x, chart_h, wrap_main, wrap_gloss = 0.58, 0.215, 56, 62
+    n_main = len(textwrap.wrap(summary_text, wrap_main))
+    n_gloss = len(textwrap.wrap(glossary, wrap_gloss))
+    prose_h = n_main * 0.0145 + 0.010 + n_gloss * 0.013 + 0.010
+    chart_total_h = 0.028 + chart_h + 0.052
+
+    def overview_beside(fig, y):
+        below = pages.para(fig, y, summary_text, size=8.5, width=wrap_main, lead=0.0145) - 0.008
+        below = pages.para(fig, below, glossary, size=7.6, width=wrap_gloss, lead=0.013, color=pages.MUTED)
+        ax = fig.add_axes([chart_x, y - 0.028 - chart_h, pages.R - chart_x, chart_h])
+        data_charts.readiness_learning_curve(readiness, title=lc_title, ax=ax)
+        return min(below, y - chart_total_h)
+
+    flow.block(max(prose_h, chart_total_h), overview_beside)
+
+    if not readiness.findings.empty:
+        shown = readiness.findings.drop(columns="count").fillna("")
+        shown = shown.assign(detail=shown["detail"].map(lambda d: _clip(d, 56)))
+        cols = ["check", "column", "severity", "value", "detail"]
+        flow.label("Readiness diagnostics")
+        flow.table(
+            cols,
+            _rows(shown, cols, width=60),
+            frame=findings_frame,
+            count=len(readiness.findings),
+            sample=len(readiness.findings) > SHOW_ALL_MAX,
+        )
+
+    if not readiness.metadata_shifts.empty:
+        flow.label("Metadata residual shifts")
+        mcols = ["column", "eta2", "span_sd", "worst_group", "worst_shift", "worst_n"]
+        flow.table(
+            mcols,
+            _rows(readiness.metadata_shifts, mcols, width=28),
+            frame=meta_frame,
+            count=len(readiness.metadata_shifts),
+        )
+
+    # Hero compound triage centerpiece: large OOF scatter + color-coded key + colored category sections below
+    n_susp = len(readiness.suspects)
+    if np.isfinite(readiness.xgb_r2) and readiness.xgb_r2 < 0.05 and readiness.huber_r2 - readiness.xgb_r2 >= 0.20:
+        oof_title = f"Outliers crush linear MSE (R² {readiness.xgb_r2:.2f})"
+    elif n_susp:
+        oof_title = f"{n_susp} suspect {'row sits' if n_susp == 1 else 'rows sit'} off the diagonal"
+    else:
+        oof_title = f"OOF predictions track diagonal (R² {readiness.xgb_r2:.2f})"
+
+    flow.heading(f"Compound triage: {oof_title}", keep=0.42)
+    counts_by_cat = readiness.rows["category"].value_counts().to_dict() if not readiness.rows.empty else {}
+    above, hero_h, below_pad = 0.028, 0.34, 0.048
+
+    def draw_hero_triage(fig, y):
+        top = y - above
+        bot = top - hero_h
+        ax = fig.add_axes([0.13, bot, 0.515, hero_h])
+        data_charts.readiness_oof(readiness, title="Out-of-fold predicted vs measured", ax=ax)
+
+        # Color-coded Triage Key aligned beside the hero scatter
+        kx0, kx1 = 0.675, pages.R
+        key_cats = TRIAGE_META[:4]
+        card_gap = 0.011
+        card_h = (hero_h - card_gap * (len(key_cats) - 1)) / len(key_cats)
+        for idx, (cat_key, label, accent, tint, border, blurb, _) in enumerate(key_cats):
+            cnt = int(counts_by_cat.get(cat_key, 0))
+            cy1 = top - idx * (card_h + card_gap)
+            cy0 = cy1 - card_h
+            active = cnt > 0
+            pages.panel(
+                fig,
+                kx0,
+                cy0,
+                kx1,
+                cy1,
+                fill=tint if active else pages.PANEL,
+                edge=border if active else pages.RULE,
+            )
+            fig.add_artist(
+                Line2D(
+                    [kx0 + 0.0045, kx0 + 0.0045],
+                    [cy0 + 0.006, cy1 - 0.006],
+                    color=accent if active else pages.MUTED,
+                    lw=3.0,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            pages.badge(fig, kx0 + 0.014, cy1 - 0.009, label, accent if active else pages.MUTED)
+            fig.text(
+                kx1 - 0.012,
+                cy1 - 0.0166,
+                f"{cnt:,}",
+                fontsize=11.5,
+                color=accent if active else pages.MUTED,
+                ha="right",
+                va="center",
+            ).set(fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT)
+            pages.para(
+                fig,
+                cy1 - 0.032,
+                blurb,
+                size=7.3,
+                width=31,
+                lead=0.0135,
+                color=pages.BODY if active else pages.MUTED,
+                x=kx0 + 0.014,
+                gap=0.0,
+            )
+        return bot - below_pad
+
+    flow.block(above + hero_h + below_pad, draw_hero_triage)
+
+    # Color-coded sections below the scatter for each non-empty triage category
+    if readiness.rows.empty:
+        return
+    scols = readiness.key_cols + ["target", "oof_pred", "neighbor_median", "nn1_sim", "oof_z"]
+    any_flagged = False
+    for cat_key, label, accent, tint, border, _, desc in TRIAGE_META:
+        cat_df = readiness.rows[readiness.rows["category"] == cat_key]
+        if cat_df.empty:
+            continue
+        any_flagged = True
+        cat_df = (
+            cat_df.assign(_abs_z=cat_df["oof_z"].abs()).sort_values("_abs_z", ascending=False).drop(columns="_abs_z")
+        )
+        shown_rows = _rows(cat_df, scols, width=24)
+        desc_lines = textwrap.wrap(desc, 108)
+        banner_h = 0.033 + len(desc_lines) * 0.0145 + 0.007
+        needed = banner_h + 0.008 + TABLE_HEAD + min(len(shown_rows), 3) * TABLE_ROW
+        if not flow._fits(needed):
+            flow.turn()
+
+        pct = 100.0 * len(cat_df) / max(readiness.n_rows, 1)
+        count_str = f"{len(cat_df):,} {'row' if len(cat_df) == 1 else 'rows'} ({pct:.1f}%)"
+
+        def draw_banner(
+            fig,
+            y,
+            _h=banner_h,
+            _tint=tint,
+            _border=border,
+            _accent=accent,
+            _label=label,
+            _count=count_str,
+            _lines=desc_lines,
+        ):
+            pages.panel(fig, pages.L, y - _h, pages.R, y, fill=_tint, edge=_border)
+            fig.add_artist(
+                Line2D(
+                    [pages.L + 0.0045, pages.L + 0.0045],
+                    [y - _h + 0.006, y - 0.006],
+                    color=_accent,
+                    lw=3.4,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            tx = pages.L + 0.018
+            right = pages.badge(fig, tx, y - 0.009, _label, _accent)
+            fig.text(right + 0.012, y - 0.0166, _count, fontsize=8.8, color=pages.INK, va="center").set(
+                fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT
+            )
+            pages.para(
+                fig,
+                y - 0.032,
+                "\n".join(_lines),
+                size=8.3,
+                width=112,
+                lead=0.0145,
+                color=pages.BODY,
+                x=tx,
+                gap=0.0,
+            )
+            return y - _h - 0.008
+
+        flow.block(banner_h + 0.008, draw_banner)
+        flow.table(scols, shown_rows)
+        if len(cat_df) > SHOW_ALL_MAX:
+            loc = flow.report.location(rows_frame)
+            note = f"Showing the first {len(shown_rows):,} of {len(cat_df):,} {label.lower()} rows."
+            if loc:
+                note += f" Full triage table: DFStore {loc}"
+            flow.para(note, size=8.0, color=pages.MUTED)
+        flow.gap(0.010)
+
+    if any_flagged:
+        flow.where(rows_frame, len(readiness.rows))
+    else:
+        flow.para("No rows were flagged off the diagonal across any triage category.", size=8.6, color=pages.MUTED)
+
+
 def comparison(
     result: KeyedComparison,
     left: str = "left",
     right: str = "right",
     title: Optional[str] = None,
     name: str = "comparison",
-    max_rows: int = 10,
+    max_rows: Optional[int] = None,
     locations: Optional[Dict[str, str]] = None,
     by: Optional[str] = None,
 ) -> Section:
@@ -602,7 +965,7 @@ def archive(
         flow.table(["how it was read", ""], where, aligns=["left", "left"])
         if len(unreadable):
             flow.label("Files that could not be read")
-            cells = _rows(unreadable, ["source_file", "reason"], limit=EXAMPLE_ROWS_PER_WARNING, width=70)
+            cells = _rows(unreadable, ["source_file", "reason"], width=70)
             flow.table(["file", "reason"], cells, frame=unreadable_frame, count=len(unreadable))
         return flow.figs
 

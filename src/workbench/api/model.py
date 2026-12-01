@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Optional, Union
 if TYPE_CHECKING:
     from workbench.algorithms.dataframe.feature_space_proximity import FeatureSpaceProximity
     from workbench.algorithms.dataframe.fingerprint_proximity import FingerprintProximity
-    from workbench.algorithms.models.noise_model import NoiseModel
     from workbench.algorithms.models.cleanlab_model import CleanlabModels
 
 # Workbench Imports
@@ -26,7 +25,6 @@ from workbench.core.transforms.model_to_endpoint.model_to_endpoint import ModelT
 from workbench.api.endpoint import Endpoint
 from workbench.utils.model_utils import (
     uq_model_local,
-    noise_model_local,
     cleanlab_model_local,
 )
 from workbench.utils.prox_utils import precomputed_model_proximity
@@ -240,14 +238,6 @@ class Model(ModelCore):
             radius=radius,
             n_bits=n_bits,
         )
-
-    def noise_model(self) -> NoiseModel:
-        """Create a local Noise Model for this Model
-
-        Returns:
-            NoiseModel: A local Noise Model
-        """
-        return noise_model_local(self)
 
     def cleanlab_model(self) -> CleanlabModels:
         """Create a CleanlabModels instance for this Model's training data.

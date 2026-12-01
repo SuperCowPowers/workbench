@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import matplotlib.pyplot as plt
+from matplotlib.lines import Line2D
 import pandas as pd
 
 from workbench.reports.paginator import TABLE_HEAD, TABLE_ROW, Paginator
@@ -16,13 +17,16 @@ from workbench.utils.plots import report as pages
 log = logging.getLogger("workbench")
 
 # Summary page layout, in figure units: the height of a card and the gap under it
-CARD_HEIGHT, CARD_GAP = 0.2, 0.014
+CARD_HEIGHT, CARD_GAP = 0.184, 0.012
 
 # A card's sizes: full, half the width (paired side by side), or half the height
 CARD_SIZES = ("full", "half_width", "half_height")
 
 # Inside a card: the inset of its content, where its chart starts, and the characters of a headline line
-CARD_PAD, CARD_CHART_X, CARD_TEXT_WIDTH = 0.02, 0.62, 66
+CARD_PAD, CARD_CHART_X, CARD_TEXT_WIDTH = 0.02, 0.62, 68
+
+# Most filter/artifact bullets rendered inside the compact executive callout box on Page 1
+COMPACT_FILTERS_MAX = 8
 
 # A card's status: its wording and the colour of its dot
 STATUS = {True: ("Needs a look", pages.ACCENTS[2]), False: ("Fine", pages.ACCENTS[0])}
@@ -406,6 +410,89 @@ class Report:
             elif store.check(f"/{name}"):
                 store.delete(f"/{name}")
 
+    @staticmethod
+    def _wrap_bullet(item: str, first_w: float, full_w: float, size: float) -> Tuple[Optional[str], List[str]]:
+        """Split a filter/artifact bullet into an optional bold artifact 'Prefix:' and measured wrapped body lines."""
+        head, sep, tail = item.partition(": ")
+        if sep and ("(" in head or "_" in head):
+            prefix, body = f"{head}:", tail
+        else:
+            prefix, body = None, item
+        pw = pages.text_width(f"{prefix} ", size, pages.HEADING_FONT) if prefix else 0.0
+        drop_first = bool(prefix and first_w - pw < 0.15)
+        avail = full_w if (not prefix or drop_first) else (first_w - pw)
+        words, lines, current = body.split(), ([""] if drop_first else []), ""
+        for word in words:
+            trial = f"{current} {word}".strip()
+            limit = avail if not lines else full_w
+            if current and pages.text_width(trial, size) > limit:
+                lines.append(current)
+                current = word
+            else:
+                current = trial
+        if current or not lines:
+            lines.append(current)
+        return prefix, lines
+
+    def _draw_filters_panel(self, flow: Paginator) -> None:
+        """Render a compact executive 'What this report covers' callout box with bold artifact prefixes."""
+        size, lead, item_gap = 8.8, 0.0148, 0.0045
+        x_bullet, x_text, x_right = pages.L + 0.015, pages.L + 0.026, pages.R - 0.016
+        full_w = x_right - x_text
+        parsed = [self._wrap_bullet(item, full_w, full_w, size) for item in self.filters]
+        n_lines = sum(len(lines) for _, lines in parsed)
+        height = 0.028 + n_lines * lead + max(len(parsed) - 1, 0) * item_gap + 0.008
+
+        def draw(fig, y):
+            pages.panel(fig, pages.L, y - height, pages.R, y, fill=pages.PANEL, edge=pages.RULE)
+            fig.add_artist(
+                Line2D(
+                    [pages.L + 0.0045, pages.L + 0.0045],
+                    [y - height + 0.006, y - 0.006],
+                    color=pages.ACCENTS[1],
+                    lw=3.0,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            fig.text(
+                x_bullet,
+                y - 0.010,
+                "WHAT THIS REPORT COVERS",
+                fontname=pages.HEADING_FONT,
+                fontweight=pages.HEADING_WEIGHT,
+                fontsize=7.6,
+                color=pages.MUTED,
+                va="top",
+            )
+            cy = y - 0.027
+            for prefix, lines in parsed:
+                fig.text(x_bullet, cy - 0.0005, "\u2022", fontsize=9.0, color=pages.ACCENTS[1], va="top")
+                if prefix:
+                    fig.text(
+                        x_text,
+                        cy,
+                        prefix,
+                        fontname=pages.HEADING_FONT,
+                        fontweight=pages.HEADING_WEIGHT,
+                        fontsize=size,
+                        color=pages.INK,
+                        va="top",
+                    )
+                    pw = pages.text_width(f"{prefix} ", size, pages.HEADING_FONT)
+                    if lines[0]:
+                        fig.text(x_text + pw, cy, lines[0], fontsize=size, color=pages.BODY, va="top")
+                else:
+                    fig.text(x_text, cy, lines[0], fontsize=size, color=pages.BODY, va="top")
+                cy -= lead
+                for cont in lines[1:]:
+                    fig.text(x_text, cy, cont, fontsize=size, color=pages.BODY, va="top")
+                    cy -= lead
+                cy -= item_gap
+            return y - height - 0.008
+
+        flow.block(height + 0.008, draw)
+
     def _summary_pages(self, starts: List[int]) -> List[plt.Figure]:
         """The summary: the author's sentence, the filters, the general notes, then a card per section.
 
@@ -414,9 +501,12 @@ class Report:
         """
         flow = Paginator(self, "Summary", self.summary)
         if self.filters:
-            flow.label("What this report covers", pages.MUTED)
-            flow.lines([f"-  {line}" for line in self.filters])
-            flow.block(0.028, lambda fig, y: pages.rule(fig, y - 0.004, c=pages.HAIRLINE))
+            if len(self.filters) <= COMPACT_FILTERS_MAX:
+                self._draw_filters_panel(flow)
+            else:
+                flow.label("What this report covers", pages.MUTED)
+                flow.lines([f"-  {line}" for line in self.filters])
+                flow.block(0.028, lambda fig, y: pages.rule(fig, y - 0.004, c=pages.HAIRLINE))
         for index, note in enumerate(self.notes):
             if note.about is None:
 
@@ -489,18 +579,22 @@ class Report:
         needs_action = True if note is not None and note.severity == "serious" else card.needs_action
         x0, y0, x1, top = box
         pages.panel(fig, x0, y0, x1, top)
-        x, y, heading = x0 + CARD_PAD, top - 0.018, pages.HEADING_FONT
+        x, y, heading = x0 + CARD_PAD, top - 0.015, pages.HEADING_FONT
+        is_artifact = "(" in card.label or "_" in card.label
+        title_text = card.label if is_artifact else card.label.upper()
+        title_size = 8.8 if is_artifact else 8.4
+        title_color = pages.INK if is_artifact else pages.BODY
         label = fig.text(
             x,
             y,
-            card.label.upper(),
+            title_text,
             fontname=heading,
             fontweight=pages.HEADING_WEIGHT,
-            fontsize=8.4,
-            color=pages.BODY,
+            fontsize=title_size,
+            color=title_color,
             va="top",
         )
-        after = x + pages.text_width(label.get_text(), 8.4, heading) + 0.016
+        after = x + pages.text_width(label.get_text(), title_size, heading) + 0.016
         if needs_action is not None:
             wording, color = STATUS[needs_action]
             fig.text(after, y, "\u25cf", fontsize=7.5, color=color, va="top", fontname="DejaVu Sans")
@@ -519,15 +613,15 @@ class Report:
             va="top",
             ha="right",
         )
-        y -= 0.026
+        y -= 0.023
         if card.size == "half_height":  # the hero number on the left, the stats on the right
             if card.hero is not None:
                 value, counts = card.hero
                 hero = {"fontname": heading, "fontweight": pages.HEADING_WEIGHT}
-                fig.text(x, y, value, fontsize=22, color=pages.INK, va="top", **hero)
+                fig.text(x, y, value, fontsize=20, color=pages.INK, va="top", **hero)
                 fig.text(
-                    x + pages.text_width(value, 22, heading) + 0.012,
-                    y - 0.014,
+                    x + pages.text_width(value, 20, heading) + 0.012,
+                    y - 0.012,
                     counts,
                     fontsize=9,
                     color=pages.MUTED,
@@ -540,19 +634,19 @@ class Report:
         if card.hero is not None:
             value, counts = card.hero
             fig.text(
-                x, y, value, fontname=heading, fontweight=pages.HEADING_WEIGHT, fontsize=25, color=pages.INK, va="top"
+                x, y, value, fontname=heading, fontweight=pages.HEADING_WEIGHT, fontsize=23, color=pages.INK, va="top"
             )
-            caption_x = x + pages.text_width(value, 25, heading) + 0.012
-            fig.text(caption_x, y - 0.017, counts, fontsize=9, color=pages.MUTED, va="top")
-            y -= 0.046
-        size, lead = (9.4, 0.0155) if card.hero is not None else (11.5, 0.019)
+            caption_x = x + pages.text_width(value, 23, heading) + 0.012
+            fig.text(caption_x, y - 0.015, counts, fontsize=9, color=pages.MUTED, va="top")
+            y -= 0.041
+        size, lead = (9.0, 0.0145) if card.hero is not None else (11.2, 0.0185)
         chars = (CARD_TEXT_WIDTH if card.hero is not None else 54) // (2 if half else 1)
         pages.para(fig, y, card.headline, size=size, width=chars, color=pages.INK, x=x, lead=lead)
         if card.stats:
             stats = [(k, str(v)) for k, v in card.stats[: 2 if half else 4]]
-            pages.stat_row(fig, x, y0 + 0.046, stats, dx=0.11)
+            pages.stat_row(fig, x, y0 + 0.041, stats, dx=0.11)
         if card.chart is not None and not half:
-            ax = fig.add_axes([CARD_CHART_X, y0 + 0.018, x1 - CARD_PAD - CARD_CHART_X, CARD_HEIGHT - 0.054])
+            ax = fig.add_axes([CARD_CHART_X, y0 + 0.014, x1 - CARD_PAD - CARD_CHART_X, CARD_HEIGHT - 0.046])
             ax.set_facecolor("none")
             card.chart(ax)
             _thumbnail(ax)

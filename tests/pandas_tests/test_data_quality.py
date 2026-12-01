@@ -281,6 +281,55 @@ def test_an_all_null_string_column_is_checked_like_any_other():
     assert noise_floor(df, "y", "cpd").groups == 2
     findings = data_quality(df, target="y", replicate_key="cpd").findings
     assert findings[findings["column"] == "note"]["check"].tolist() == ["missing"]
+    assert findings[findings["column"] == "note"]["severity"].tolist() == ["info"]
+
+
+def test_missing_severity_follows_modeling_impact():
+    """With target/features, modeling columns warn while carried-along columns stay info."""
+    rng = np.random.default_rng(7)
+    n = 40
+    df = pd.DataFrame(
+        {
+            "id": [f"c{i}" for i in range(n)],
+            "smiles": ["CCO"] * n,
+            "target": rng.normal(50, 10, n),
+            "feat_a": rng.normal(0, 1, n),
+            "feat_b": rng.normal(0, 1, n),
+            "units": ["%"] * n,
+            "udm_asy_dat_vehicle": ["PEG"] * n,
+            "udm_asy_cnd_dose_mg_per_kg": [10.0] * n,
+            "udm_asy_dat_comment": [None] * n,
+            "udm_asy_res_graph": [None] * n,
+            "udm_asy_res_cl_ml_per_min_per_kg": [None] * n,
+            "salt": [None] * n,
+        }
+    )
+    # Direct modeling columns warn even on a single missing row (< 5%)
+    df.loc[0, "target"] = np.nan
+    df.loc[1, "smiles"] = None
+    # Explicit feature & condition/unit columns warn at >= 5%, info below 5%
+    df.loc[:3, "feat_a"] = np.nan  # 10% -> warn
+    df.loc[0, "feat_b"] = np.nan  # 2.5% -> info
+    df.loc[:3, "units"] = None  # 10% -> warn
+    df.loc[:3, "udm_asy_dat_vehicle"] = None  # 10% -> warn
+    df.loc[0, "udm_asy_cnd_dose_mg_per_kg"] = np.nan  # 2.5% -> info
+
+    result = data_quality(
+        df, key="id", target="target", features=["feat_a", "feat_b"], smiles_col="smiles", readiness=False
+    )
+    for col in ("target", "smiles", "feat_a", "units", "udm_asy_dat_vehicle"):
+        assert finding(result, "missing", col)["severity"] == "warn", col
+    for col in (
+        "feat_b",
+        "udm_asy_cnd_dose_mg_per_kg",
+        "udm_asy_dat_comment",
+        "udm_asy_res_graph",
+        "udm_asy_res_cl_ml_per_min_per_kg",
+        "salt",
+    ):
+        assert finding(result, "missing", col)["severity"] == "info", col
+    assert "non-modeling" in finding(result, "missing", "salt")["detail"]
+    assert "non-modeling" not in finding(result, "missing", "feat_b")["detail"]
 
 
 if __name__ == "__main__":

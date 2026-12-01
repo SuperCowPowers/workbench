@@ -120,9 +120,7 @@ class PKPanelSpec:
         if len(parts) == 1:
             return cls(endpoint_name=endpoint_name, col_map=col_map)
         if len(parts) == 2:
-            raise ValueError(
-                f"Expected 'endpoint[:log10_aucu_low:log10_aucu_high[:weight[:species]]]', got '{spec}'"
-            )
+            raise ValueError(f"Expected 'endpoint[:log10_aucu_low:log10_aucu_high[:weight[:species]]]', got '{spec}'")
         return cls(
             endpoint_name=endpoint_name,
             log10_aucu_low=float(parts[1]),

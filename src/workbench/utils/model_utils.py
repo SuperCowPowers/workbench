@@ -20,7 +20,6 @@ from workbench.utils.target_transform import QUANTILE_COLUMNS
 
 if TYPE_CHECKING:
     from workbench.api import Model
-    from workbench.algorithms.models.noise_model import NoiseModel
     from workbench.algorithms.models.cleanlab_model import CleanlabModels
 
 # Set up the log
@@ -386,38 +385,6 @@ def uq_model_local(
         return load_uq_from_dir(
             tmpdir, effective_version, model.name, fresh_prox=fresh_prox, fallback_v0=version is None
         )
-
-
-def noise_model_local(model: Model) -> NoiseModel:
-    """Create a NoiseModel for detecting noisy/problematic samples in a Model's training data.
-
-    Args:
-        model (Model): The Model used to create the noise model
-
-    Returns:
-        NoiseModel: The noise model with precomputed noise scores for all samples
-    """
-    from workbench.algorithms.models.noise_model import NoiseModel  # noqa: F401 (avoid circular import)
-    from workbench.api import Model, FeatureSet  # noqa: F401 (avoid circular import)
-
-    # Get Feature and Target Columns from the existing given Model
-    features = model.features()
-    target = model.target()
-
-    # Backtrack our FeatureSet to get the ID column
-    fs = FeatureSet(model.get_input())
-    id_column = fs.id_column
-
-    # Create the NoiseModel from both the full FeatureSet and the Model training data
-    full_df = fs.pull_dataframe()
-    model_df = model.training_view().pull_dataframe()
-
-    # Mark rows that are in the model
-    model_ids = set(model_df[id_column])
-    full_df["in_model"] = full_df[id_column].isin(model_ids)
-
-    # Create and return the NoiseModel
-    return NoiseModel(full_df, id_column, features, target)
 
 
 def cleanlab_model_local(model: Model) -> CleanlabModels:

@@ -6,7 +6,7 @@ Each takes an optional `ax` so a report can draw onto a page it is laying out; w
 makes its own figure. Either way it returns the figure.
 """
 
-from typing import Dict, Optional
+from typing import TYPE_CHECKING, Dict, Optional
 
 import matplotlib.pyplot as plt
 from matplotlib.patches import Circle
@@ -16,6 +16,9 @@ import pandas as pd
 
 from workbench.utils.pandas_utils import DataQuality, KeyedComparison, NoiseFloor
 from workbench.utils.plots.report import ACCENTS, BODY, HEADING_FONT, HEADING_WEIGHT, INK, MUTED, tidy
+
+if TYPE_CHECKING:
+    from workbench.algorithms.models.model_readiness import ModelReadiness
 
 # A pair whose values disagree
 MISMATCH_COLOR = ACCENTS[3]
@@ -224,16 +227,20 @@ def outlier_box(result: DataQuality, column: str, title: str = "", ax=None):
         ax.set_yscale("log")
     ax.set_xticks([])
     ax.set_xlim(0.5, 1.5)
-    fence = f"fence {box['fence_low']:.3g} to {box['fence_high']:.3g}"
+    # Compact fence notation when drawn in a narrow report panel so adjacent boxes never collide
+    lo_s, hi_s = f"{box['fence_low']:.3g}", f"{box['fence_high']:.3g}"
+    if ax.get_position().width < 0.12:
+        lo_s, hi_s = f"{box['fence_low']:.2g}", f"{box['fence_high']:.2g}"
+    fence = f"fence {lo_s} to {hi_s}"
     outside = f"{total:,} outside" + (f", {len(outliers):,} drawn" if len(outliers) < total else "")
-    ax.set_xlabel(f"{outside}\n{fence}", fontsize=7).set_color(BODY)
+    ax.set_xlabel(f"{outside}\n{fence}", fontsize=6.6 if ax.get_position().width < 0.12 else 7).set_color(BODY)
     tidy(ax, title, grid="y")
     ax.spines["bottom"].set_visible(False)
     return ax.figure
 
 
 def quality_counts(result: DataQuality) -> pd.DataFrame:
-    """Flagged rows per column and check, worst column first.
+    """Flagged rows per column and check, warned columns first and then worst count first.
 
     Args:
         result (DataQuality): Output of `pandas_utils.data_quality`.
@@ -245,7 +252,10 @@ def quality_counts(result: DataQuality) -> pd.DataFrame:
     counted = result.findings.dropna(subset=["count"])
     counted = counted.assign(column=counted["column"].fillna("(whole row)"), count=counted["count"].astype(int))
     table = counted.pivot_table(index="column", columns="check", values="count", aggfunc="sum", fill_value=0)
-    return table.loc[table.sum(axis=1).sort_values(ascending=False, kind="stable").index]
+    warned = set(result.findings.loc[result.findings["severity"] == "warn", "column"].fillna("(whole row)"))
+    totals = table.sum(axis=1)
+    order = sorted(table.index, key=lambda col: (col not in warned, -int(totals.loc[col])))
+    return table.loc[order]
 
 
 def quality_list(result: DataQuality, most: int = 8, title: str = "", ax=None):
@@ -321,5 +331,172 @@ def replicate_spread(noise: NoiseFloor, title: str = "", ax=None):
     ax.set_xlabel(f"mean {scale}{noise.target}", fontsize=8.5, color=BODY)
     ax.set_ylabel(f"SD of {scale}{noise.target}", fontsize=8.5, color=BODY)
     ax.set_ylim(bottom=0)
+    tidy(ax, title)
+    return ax.figure
+
+
+# Triage category styling for readiness_oof (drawn in order so suspects sit on top)
+TRIAGE_STYLE = [
+    ("model_miss", MUTED, "o", "model miss"),
+    ("sparse_ood", ACCENTS[0], "^", "sparse OOD"),
+    ("noisy_pocket", ACCENTS[4], "s", "noisy pocket"),
+    ("label_suspect", ACCENTS[2], "D", "label suspect"),
+    ("unit_suspect", ACCENTS[3], "X", "unit suspect"),
+]
+
+
+def readiness_oof(readiness: "ModelReadiness", title: str = "", ax=None):
+    """Out-of-fold predictions against measured targets, colored by triage category.
+
+    Normal rows sit muted behind flagged categories so collapse toward the mean,
+    power-of-10 unit bands, and high-confidence suspect rows read immediately.
+
+    Args:
+        readiness (ModelReadiness): Output of `model_readiness.model_readiness`.
+        title (str): Left-aligned axes title.
+        ax: Axes to draw on. Defaults to a new figure.
+
+    Returns:
+        matplotlib.figure.Figure: The figure.
+    """
+    ax = ax if ax is not None else plt.subplots(figsize=(4.0, 3.0))[1]
+    rows = readiness.rows
+    if rows.empty:
+        tidy(ax, title)
+        return ax.figure
+
+    x = rows["target"].to_numpy(dtype=float)
+    y = rows["oof_pred"].to_numpy(dtype=float)
+    cat = rows["category"].to_numpy()
+    if readiness.log:
+        pos = (x > 0) & (y > 0) & np.isfinite(x) & np.isfinite(y)
+        x, y, cat = x[pos], y[pos], cat[pos]
+    else:
+        fin = np.isfinite(x) & np.isfinite(y)
+        x, y, cat = x[fin], y[fin], cat[fin]
+
+    ok = cat == "ok"
+    if ok.any():
+        ax.scatter(
+            x[ok], y[ok], s=18, color=ACCENTS[1], alpha=0.32, edgecolor="none", zorder=2, rasterized=len(x) > 2000
+        )
+
+    handles = []
+    for name, color, marker, label in TRIAGE_STYLE:
+        m = cat == name
+        if m.any():
+            sc = ax.scatter(
+                x[m], y[m], s=46, color=color, marker=marker, edgecolor="white", lw=0.7, zorder=4, label=label
+            )
+            handles.append(sc)
+
+    if len(x):
+        lo, hi = float(min(x.min(), y.min())), float(max(x.max(), y.max()))
+        if hi > lo:
+            ax.plot([lo, hi], [lo, hi], color=MUTED, lw=0.9, ls=(0, (4, 3)), zorder=1)
+
+    if readiness.log:
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+    if handles:
+        ax.legend(frameon=False, fontsize=7, loc="best", handletextpad=0.3, borderpad=0.2)
+    scale = " (log)" if readiness.log else ""
+    ax.set_xlabel(f"measured {readiness.target}{scale}", fontsize=8, color=BODY)
+    ax.set_ylabel("OOF predicted", fontsize=8, color=BODY)
+    tidy(ax, title)
+    return ax.figure
+
+
+def readiness_learning_curve(readiness: "ModelReadiness", title: str = "", ax=None):
+    """Learning curve of cheap XGBoost CV R² vs sample size, with ceiling and baseline markers.
+
+    Draws the subsampled CV curve against the local neighbor R² ceiling and Y-scrambling
+    baseline, plus Ridge and kNN R² markers at full N.
+
+    Args:
+        readiness (ModelReadiness): Output of `model_readiness.model_readiness`.
+        title (str): Left-aligned axes title.
+        ax: Axes to draw on. Defaults to a new figure.
+
+    Returns:
+        matplotlib.figure.Figure: The figure.
+    """
+    ax = ax if ax is not None else plt.subplots(figsize=(4.0, 3.0))[1]
+    lc = readiness.learning_curve
+    if lc.empty:
+        tidy(ax, title)
+        return ax.figure
+
+    ns = lc["n"].to_numpy(dtype=float)
+    r2s = lc["r2"].to_numpy(dtype=float)
+    stds = lc["r2_std"].to_numpy(dtype=float)
+    ax.plot(ns, r2s, color=ACCENTS[1], lw=1.8, marker="o", ms=4.5, label="XGBoost", zorder=3)
+    if (stds > 0).any():
+        ax.fill_between(ns, r2s - stds, r2s + stds, color=ACCENTS[1], alpha=0.14, zorder=2)
+
+    n_full = float(readiness.n_rows)
+    if np.isfinite(readiness.ridge_r2):
+        ax.scatter(
+            [n_full],
+            [readiness.ridge_r2],
+            s=36,
+            color=ACCENTS[0],
+            marker="s",
+            edgecolor="white",
+            lw=0.6,
+            label="Ridge",
+            zorder=4,
+        )
+    if np.isfinite(readiness.knn_r2):
+        ax.scatter(
+            [n_full],
+            [readiness.knn_r2],
+            s=40,
+            color=ACCENTS[2],
+            marker="D",
+            edgecolor="white",
+            lw=0.6,
+            label="kNN",
+            zorder=4,
+        )
+
+    y_vals = list(r2s) + [v for v in (readiness.ridge_r2, readiness.knn_r2, readiness.y_scramble_r2) if np.isfinite(v)]
+    if np.isfinite(readiness.local_r2_ceiling):
+        ceil = readiness.local_r2_ceiling
+        y_vals.append(ceil)
+        ax.axhline(ceil, color=ACCENTS[0], lw=1.0, ls=(0, (4, 3)), zorder=1)
+        ax.annotate(
+            f"local ceiling {ceil:.2f}",
+            (0.02, ceil),
+            xycoords=("axes fraction", "data"),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="left",
+            va="bottom",
+            fontsize=7.5,
+            color=ACCENTS[0],
+        )
+    if np.isfinite(readiness.y_scramble_r2):
+        scram = readiness.y_scramble_r2
+        ax.axhline(scram, color=MUTED, lw=0.9, ls=":", zorder=1)
+        ax.annotate(
+            f"Y-scramble {scram:.2f}",
+            (0.02, scram),
+            xycoords=("axes fraction", "data"),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="left",
+            va="bottom",
+            fontsize=7.5,
+            color=MUTED,
+        )
+
+    lo = min(min(y_vals) - 0.12, -0.1)
+    hi = max(max(y_vals) + 0.14, 1.05)
+    ax.set_ylim(max(lo, -1.0), min(hi, 1.15))
+    ax.set_xlim(left=0, right=n_full * 1.08)
+    ax.legend(frameon=False, fontsize=7, loc="lower right", handletextpad=0.3, borderpad=0.2)
+    ax.set_xlabel("rows (N)", fontsize=8, color=BODY)
+    ax.set_ylabel("5-fold CV R²", fontsize=8, color=BODY)
     tidy(ax, title)
     return ax.figure
