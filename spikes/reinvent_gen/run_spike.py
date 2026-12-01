@@ -103,7 +103,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--warmup", action="store_true", help="Warm up serverless endpoints before timing.")
     parser.add_argument("--run-reinvent", action="store_true", help="Also execute REINVENT 4 via --config.")
     parser.add_argument("--config", default="config.toml")
-    parser.add_argument("--reinvent-bin", default=None, help="Path to `reinvent` CLI (auto-detects .venv_reinvent).")
+    parser.add_argument("--reinvent-bin", default=None, help="Path to `reinvent` CLI (auto-detects spike .venv).")
     args = parser.parse_args(argv)
 
     seeds = load_smiles_args(args.seeds, args.seeds_file)
@@ -160,11 +160,13 @@ def main(argv: list[str] | None = None) -> None:
     # 3. Arm B: REINVENT 4 RL (optional)
     if args.run_reinvent:
         spike_dir = Path(__file__).resolve().parent
-        local_reinvent = spike_dir / ".venv_reinvent" / "bin" / "reinvent"
+        local_reinvent = spike_dir / ".venv" / "bin" / "reinvent"
         default_bin = str(local_reinvent) if local_reinvent.exists() else shutil.which("reinvent")
         reinvent_bin = args.reinvent_bin or default_bin
         if reinvent_bin is None:
-            raise RuntimeError("`reinvent` CLI not found. Install into .venv_reinvent or pass --reinvent-bin.")
+            raise RuntimeError(
+                "`reinvent` CLI not found. Install into spikes/reinvent_gen/.venv or pass --reinvent-bin."
+            )
 
         # Start an in-process HTTP scoring server so REINVENT avoids Workbench/AWS import
         # overhead on every RL step and records per-step scoring latency.
