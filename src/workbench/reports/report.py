@@ -413,7 +413,7 @@ class Report:
     @staticmethod
     def _prefix_width(prefix: str, size: float) -> float:
         """Measured width of a bold prefix plus one space (matplotlib strips trailing whitespace)."""
-        return pages.text_width(prefix, size, pages.HEADING_FONT) + 0.0048
+        return pages.text_width(prefix, size, pages.HEADING_FONT) + 0.0085
 
     @staticmethod
     def _wrap_bullet(item: str, first_w: float, full_w: float, size: float) -> Tuple[Optional[str], List[str]]:

@@ -1072,9 +1072,9 @@ BATEMAN_META = [
         "#9F1239",
         "#FFF1F2",
         "#FECDD3",
-        "Cmax * Tmax / AUCinf exceeds 1/e (0.368)",
-        "Peak-area ratio exceeds the hard 1-compartment Bateman ceiling (1/e = 0.368) — "
-        "indicates lag time, missed early curve, or time-unit mismatch.",
+        "Cmax * Tmax / AUCinf exceeds shape_tol/e",
+        "Peak-area ratio exceeds the 1-compartment Bateman tolerance ceiling (shape_tol/e) — "
+        "indicates lag time, missed early curve, multi-dose peak, or time-unit mismatch.",
     ),
     (
         "hard_bound",
