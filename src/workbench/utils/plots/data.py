@@ -19,6 +19,7 @@ from workbench.utils.plots.report import ACCENTS, BODY, HEADING_FONT, HEADING_WE
 
 if TYPE_CHECKING:
     from workbench.algorithms.models.model_readiness import ModelReadiness
+    from workbench.utils.data_quality.bateman import BatemanQuality
 
 # A pair whose values disagree
 MISMATCH_COLOR = ACCENTS[3]
@@ -498,5 +499,243 @@ def readiness_learning_curve(readiness: "ModelReadiness", title: str = "", ax=No
     ax.legend(frameon=False, fontsize=7, loc="lower right", handletextpad=0.3, borderpad=0.2)
     ax.set_xlabel("rows (N)", fontsize=8, color=BODY)
     ax.set_ylabel("5-fold CV R²", fontsize=8, color=BODY)
+    tidy(ax, title)
+    return ax.figure
+
+
+def replicate_ceiling_curve(
+    noise: NoiseFloor,
+    alt: Optional[NoiseFloor] = None,
+    max_n: int = 8,
+    title: str = "",
+    ax=None,
+):
+    """How the replicate R² ceiling rises as `n` repeats are averaged into one label.
+
+    Plots `noise.max_r2_of_mean(n)` for `n = 1..max_n`, and overlays the alternate scale
+    (`alt` or `noise.alt`) when available so linear vs. log10 headroom can be compared directly.
+
+    Args:
+        noise (NoiseFloor): Primary noise floor from `pandas_utils.noise_floor`.
+        alt (Optional[NoiseFloor]): Alternate-scale noise floor; defaults to `noise.alt`.
+        max_n (int): Largest repeat count shown on the x-axis. Defaults to 8.
+        title (str): Left-aligned axes title.
+        ax: Axes to draw on. Defaults to a new figure.
+
+    Returns:
+        matplotlib.figure.Figure: The figure.
+    """
+    ax = ax if ax is not None else plt.subplots(figsize=(4.0, 2.8))[1]
+    other = alt if alt is not None else noise.alt
+    ns = np.arange(1, max(2, max_n) + 1)
+    series = [(noise, ACCENTS[1], "o")]
+    if other is not None and other.groups and not other.exceeds_spread:
+        series.append((other, ACCENTS[0], "s"))
+
+    plotted = False
+    for nf, color, marker in series:
+        if not nf.groups or nf.exceeds_spread:
+            continue
+        ys = [nf.max_r2_of_mean(int(n)) for n in ns]
+        lbl = f"{'log10' if nf.log else 'linear'} (1-row {nf.max_r2:.2f})"
+        ax.plot(ns, ys, color=color, lw=1.7, marker=marker, ms=4.0, label=lbl, zorder=3)
+        plotted = True
+
+    if plotted:
+        ax.legend(frameon=False, fontsize=7, loc="lower right", handletextpad=0.3, borderpad=0.2)
+    ax.set_ylim(0, 1.04)
+    ax.set_xlim(0.7, max_n + 0.3)
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    ax.set_xlabel("repeats averaged per key", fontsize=8, color=BODY)
+    ax.set_ylabel("max R² ceiling", fontsize=8, color=BODY)
+    tidy(ax, title)
+    return ax.figure
+
+
+def readiness_variogram(
+    readiness: "ModelReadiness",
+    noise: Optional[NoiseFloor] = None,
+    title: str = "",
+    ax=None,
+):
+    """Empirical chemical semivariogram: distinct-compound target SD vs. similarity bin.
+
+    Shows whether target disagreement shrinks as compounds get structurally closer or hits a
+    high "nugget" wall, plotted against the global target SD and (when available on the same
+    scale) the replicate noise floor at similarity 1.0.
+
+    Args:
+        readiness (ModelReadiness): Output of `model_readiness.model_readiness`.
+        noise (Optional[NoiseFloor]): Replicate noise floor; matched on scale (using `noise.alt`
+            if needed) and anchored at similarity 1.0.
+        title (str): Left-aligned axes title.
+        ax: Axes to draw on. Defaults to a new figure.
+
+    Returns:
+        matplotlib.figure.Figure: The figure.
+    """
+    ax = ax if ax is not None else plt.subplots(figsize=(4.0, 3.0))[1]
+    vg = readiness.variogram
+    if vg.empty:
+        tidy(ax, title)
+        return ax.figure
+
+    xs = vg["sim_mid"].to_numpy(dtype=float)
+    sds = vg["sd"].to_numpy(dtype=float)
+    ax.plot(xs, sds, color=ACCENTS[1], lw=1.8, marker="o", ms=4.5, label="distinct pairs SD", zorder=3)
+    ax.fill_between(xs, 0, sds, color=ACCENTS[1], alpha=0.07, zorder=1)
+
+    y_vals = list(sds)
+    if np.isfinite(readiness.global_sd) and readiness.global_sd > 0:
+        gsd = readiness.global_sd
+        y_vals.append(gsd)
+        ax.axhline(gsd, color=MUTED, lw=1.0, ls=(0, (4, 3)), zorder=2)
+        ax.annotate(
+            f"global SD {gsd:.3g}",
+            (0.02, gsd),
+            xycoords=("axes fraction", "data"),
+            xytext=(0, 3),
+            textcoords="offset points",
+            ha="left",
+            va="bottom",
+            fontsize=7.3,
+            color=MUTED,
+        )
+
+    # Match replicate noise floor on the same scale (checking noise.alt if primary scale differs)
+    rep_nf = None
+    if noise is not None:
+        if noise.groups and noise.log == readiness.log and np.isfinite(noise.sd):
+            rep_nf = noise
+        elif (
+            noise.alt is not None and noise.alt.groups and noise.alt.log == readiness.log and np.isfinite(noise.alt.sd)
+        ):
+            rep_nf = noise.alt
+
+    if rep_nf is not None:
+        rsd = rep_nf.sd
+        y_vals.append(rsd)
+        ax.axhline(rsd, color=MISMATCH_COLOR, lw=0.9, ls=":", zorder=2)
+        ax.scatter(
+            [1.0],
+            [rsd],
+            s=48,
+            color=MISMATCH_COLOR,
+            marker="D",
+            edgecolor="white",
+            lw=0.7,
+            label=f"replicates {rsd:.3g}",
+            zorder=5,
+        )
+
+    ymax = max(y_vals) * 1.18 if y_vals else 1.0
+    ax.set_ylim(0, ymax)
+    ax.set_xlim(max(0.0, float(xs.min()) - 0.06), 1.05)
+    ax.legend(frameon=False, fontsize=7, loc="lower left", handletextpad=0.3, borderpad=0.2)
+    sim_label = "chemical similarity" if readiness.has_chemical_similarity else "feature similarity"
+    scale = "log10 " if readiness.log else ""
+    ax.set_xlabel(sim_label, fontsize=8, color=BODY)
+    ax.set_ylabel(f"pairwise SD ({scale}{readiness.target})", fontsize=8, color=BODY)
+    tidy(ax, title)
+    return ax.figure
+
+
+# Bateman diagnostic category styling (drawn in order so severe defects sit on top)
+BATEMAN_STYLE = [
+    ("flip_flop", ACCENTS[0], "^", "flip-flop / ka"),
+    ("prolonged_abs", ACCENTS[4], "v", "prolonged abs"),
+    ("multi_compartment", ACCENTS[2], "D", "multi-comp"),
+    ("mass_balance_mismatch", "#0369A1", "P", "mass balance"),
+    ("impossible_shape", "#9F1239", "s", "impossible shape"),
+    ("unit_mismatch", ACCENTS[3], "X", "unit mismatch"),
+]
+
+
+def bateman_manifold(result: "BatemanQuality", title: str = "", ax=None):
+    """Dimensionless Bateman manifold plot: ``Cmax / (AUCinf * lambda_z)`` vs. ``lambda_z * Tmax``.
+
+    Every consistent 1-compartment Bateman row lies on ``y = exp(-x)`` regardless of Dose, F, V,
+    or ka. Points above the shaded tolerance band indicate multi-compartment peaks or unit errors;
+    points below indicate prolonged/blunted absorption or missed Cmax; points right of ``x = 1``
+    are in the flip-flop regime (``ka < ke``).
+
+    Args:
+        result (BatemanQuality): Output of `data_quality.bateman.bateman_quality`.
+        title (str): Left-aligned axes title.
+        ax: Axes to draw on. Defaults to a new figure.
+
+    Returns:
+        matplotlib.figure.Figure: The figure.
+    """
+    ax = ax if ax is not None else plt.subplots(figsize=(4.4, 3.2))[1]
+    rows = result.rows
+    if rows.empty or "x_ke_tmax" not in rows.columns:
+        tidy(ax, title)
+        return ax.figure
+
+    x = rows["x_ke_tmax"].to_numpy(dtype=float)
+    y = rows["y_norm_cmax"].to_numpy(dtype=float)
+    cat = rows["category"].to_numpy()
+    valid = np.isfinite(x) & np.isfinite(y) & (x >= 0) & (y > 0)
+    if not valid.any():
+        tidy(ax, title)
+        return ax.figure
+
+    x, y, cat = x[valid], y[valid], cat[valid]
+    # Cap display x-axis at 99th percentile (at least 1.5, at most 5.0) so extreme outliers don't crush the curve
+    x_hi = float(np.clip(np.percentile(x, 99) * 1.12, 1.4, 5.0))
+    x_plot = np.clip(x, 0.0, x_hi)
+    xs = np.linspace(0.0, x_hi, 200)
+    curve = np.exp(-xs)
+    tol = result.shape_tol
+
+    ax.fill_between(xs, curve / tol, curve * tol, color=ACCENTS[1], alpha=0.10, zorder=1)
+    ax.plot(xs, curve, color=INK, lw=1.3, ls="-", zorder=2, label="exact Bateman (e^-x)")
+    ax.axvline(1.0, color=MUTED, lw=0.9, ls=(0, (4, 3)), zorder=1)
+    ax.annotate(
+        "flip-flop (x > 1)",
+        (1.0, 0.96),
+        xycoords=("data", "axes fraction"),
+        xytext=(4, 0),
+        textcoords="offset points",
+        ha="left",
+        va="top",
+        fontsize=7.0,
+        color=MUTED,
+    )
+
+    ok = cat == "ok"
+    if ok.any():
+        ax.scatter(
+            x_plot[ok],
+            y[ok],
+            s=18,
+            color=ACCENTS[1],
+            alpha=0.35,
+            edgecolor="none",
+            zorder=3,
+            rasterized=len(x) > 2000,
+        )
+
+    for name, color, marker, label in BATEMAN_STYLE:
+        m = cat == name
+        if m.any():
+            ax.scatter(
+                x_plot[m],
+                y[m],
+                s=42,
+                color=color,
+                marker=marker,
+                edgecolor="white",
+                lw=0.6,
+                zorder=5,
+                label=label,
+            )
+
+    ax.set_yscale("log")
+    ax.set_xlim(-0.04, x_hi * 1.04)
+    ax.legend(frameon=False, fontsize=6.8, loc="lower left", handletextpad=0.3, borderpad=0.2)
+    ax.set_xlabel("dimensionless peak time (lambda_z * Tmax)", fontsize=8, color=BODY)
+    ax.set_ylabel("Cmax / (AUCinf * lambda_z)", fontsize=8, color=BODY)
     tidy(ax, title)
     return ax.figure

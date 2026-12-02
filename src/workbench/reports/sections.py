@@ -22,6 +22,7 @@ from workbench.utils.plots import report as pages
 
 if TYPE_CHECKING:
     from workbench.algorithms.models.model_readiness import ModelReadiness
+    from workbench.utils.data_quality.bateman import BatemanQuality
 
 # Table sampling rule: show every row when a table holds at most SHOW_ALL_MAX rows;
 # when it holds more, show EXAMPLE_ROWS and point to the full published frame in DFStore.
@@ -298,6 +299,7 @@ def data_quality(
     readiness_rows_frame = f"{name}_readiness_rows"
     readiness_suspects_frame = f"{name}_readiness_suspects"
     readiness_meta_frame = f"{name}_readiness_metadata"
+    readiness_variogram_frame = f"{name}_readiness_variogram"
 
     def build(report: Report):
         flow = Paginator(report, title, verdict)
@@ -312,6 +314,7 @@ def data_quality(
                     readiness_findings_frame,
                     readiness_rows_frame,
                     readiness_meta_frame,
+                    noise=noise,
                 )
             return flow.figs
         boxed = list(result.boxes["column"].head(OUTLIER_BOXES))
@@ -347,6 +350,7 @@ def data_quality(
                 readiness_findings_frame,
                 readiness_rows_frame,
                 readiness_meta_frame,
+                noise=noise,
             )
         if has_examples:
             picks = _sample_warning_rows(behind)
@@ -394,6 +398,8 @@ def data_quality(
             frames[readiness_suspects_frame] = readiness.suspects
         if not readiness.metadata_shifts.empty:
             frames[readiness_meta_frame] = readiness.metadata_shifts
+        if not readiness.variogram.empty:
+            frames[readiness_variogram_frame] = readiness.variogram
     return Section(pages=[build], frames=frames, summary=card, about=about)
 
 
@@ -447,6 +453,55 @@ def _noise_floor(flow: Paginator, noise: NoiseFloor, frame: str) -> None:
     if noise.rough:
         caveats.append("So few repeats make this a rough estimate.")
     paragraphs = [text] + ([" ".join(caveats)] if caveats else [])
+
+    alt = noise.alt
+    show_scale_panel = bool(alt is not None and noise.groups >= 3 and alt.groups >= 3)
+    if show_scale_panel:
+        for paragraph in paragraphs:
+            flow.para(paragraph, size=8.8)
+        scale_rows = []
+        for nf in (noise, alt):
+            lo_s, hi_s = nf.sd_interval()
+            unit = " dex" if nf.log else ""
+            ceil_1 = "none" if nf.exceeds_spread else f"{nf.max_r2:.2f}"
+            ceil_3 = "none" if nf.exceeds_spread else f"{nf.max_r2_of_mean(3):.2f}"
+            trend_s = f"{nf.trend:+.2f}" if np.isfinite(nf.trend) else "--"
+            share_s = f"{100 * nf.top_share:.0f}%" if np.isfinite(nf.top_share) else "--"
+            scale_rows.append(
+                [
+                    "log10" if nf.log else "linear",
+                    f"{nf.groups:,}",
+                    f"{nf.sd:.3g}{unit}",
+                    f"{lo_s:.3g} to {hi_s:.3g}",
+                    f"{nf.median_sd:.3g}",
+                    share_s,
+                    trend_s,
+                    ceil_1,
+                    ceil_3,
+                ]
+            )
+        flow.label("Noise floor by scale (active vs. alternate)")
+        flow.table(
+            ["scale", "groups", "SD", "95% CI", "median SD", "top 5%", "trend", "max R²", "3-mean R²"],
+            scale_rows,
+            size=7.8,
+        )
+        spread_title = (
+            f"Spread climbs with mean (rho {noise.trend:+.2f})"
+            if abs(noise.trend) >= NOISE_TREND
+            else f"Key spread around pooled SD ({noise.sd:.3g})"
+        )
+        ceil_title = "Averaging repeats lifts the R² ceiling"
+        flow.charts(
+            0.20,
+            Panel(0.10, 0.37, lambda ax: data_charts.replicate_spread(noise, title=spread_title, ax=ax)),
+            Panel(0.56, 0.37, lambda ax: data_charts.replicate_ceiling_curve(noise, title=ceil_title, ax=ax)),
+            above=0.03,
+            below=0.055,
+        )
+        flow.where(frame, noise.groups)
+        return
+
     chart_x, chart_height, wrap = 0.6, 0.19, 60
 
     def beside(fig, y):  # the reading on the left, each key's spread on the right
@@ -523,6 +578,7 @@ def _model_readiness(
     findings_frame: str,
     rows_frame: str,
     meta_frame: str,
+    noise: Optional[NoiseFloor] = None,
 ) -> None:
     """The model readiness part of a data quality section: probes, ceiling, hero OOF triage, and colored breakdowns."""
     flow.heading(f"Model readiness: {readiness.verdict}")
@@ -537,7 +593,7 @@ def _model_readiness(
     ]
     flow.tiles(tiles)
 
-    # Readiness narrative + metric glossary paired with the learning curve on the right
+    # Conclusion-first chart titles for semivariogram and learning curve
     slope = readiness.learning_slope
     if np.isfinite(slope) and slope >= 0.08:
         lc_title = f"Curve still climbing (+{slope:.2f} R² from 50% N)"
@@ -551,20 +607,37 @@ def _model_readiness(
         "OOF predictions are 5-fold out-of-fold; Y-scramble shuffles the target to measure chance R²; "
         "local ceiling is 1 - (1-NN SD / global SD)²; eta² is the share of residual variance explained by group."
     )
-    chart_x, chart_h, wrap_main, wrap_gloss = 0.58, 0.215, 56, 62
-    n_main = len(textwrap.wrap(summary_text, wrap_main))
-    n_gloss = len(textwrap.wrap(glossary, wrap_gloss))
-    prose_h = n_main * 0.0145 + 0.010 + n_gloss * 0.013 + 0.010
-    chart_total_h = 0.028 + chart_h + 0.052
+    if not readiness.variogram.empty:
+        flow.para(summary_text, size=8.6)
+        flow.para(glossary, size=7.6, color=pages.MUTED)
+        if not np.isfinite(readiness.local_r2_ceiling) or readiness.local_r2_ceiling < 0.40:
+            vg_title = f"Spread stays high even near sim 1.0 (ceiling {ceiling})"
+        else:
+            vg_title = f"Closer pairs tighten spread (ceiling {ceiling})"
+        flow.charts(
+            0.22,
+            Panel(
+                0.10, 0.37, lambda ax: data_charts.readiness_variogram(readiness, noise=noise, title=vg_title, ax=ax)
+            ),
+            Panel(0.56, 0.37, lambda ax: data_charts.readiness_learning_curve(readiness, title=lc_title, ax=ax)),
+            above=0.035,
+            below=0.055,
+        )
+    else:
+        chart_x, chart_h, wrap_main, wrap_gloss = 0.58, 0.215, 56, 62
+        n_main = len(textwrap.wrap(summary_text, wrap_main))
+        n_gloss = len(textwrap.wrap(glossary, wrap_gloss))
+        prose_h = n_main * 0.0145 + 0.010 + n_gloss * 0.013 + 0.010
+        chart_total_h = 0.028 + chart_h + 0.052
 
-    def overview_beside(fig, y):
-        below = pages.para(fig, y, summary_text, size=8.5, width=wrap_main, lead=0.0145) - 0.008
-        below = pages.para(fig, below, glossary, size=7.6, width=wrap_gloss, lead=0.013, color=pages.MUTED)
-        ax = fig.add_axes([chart_x, y - 0.028 - chart_h, pages.R - chart_x, chart_h])
-        data_charts.readiness_learning_curve(readiness, title=lc_title, ax=ax)
-        return min(below, y - chart_total_h)
+        def overview_beside(fig, y):
+            below = pages.para(fig, y, summary_text, size=8.5, width=wrap_main, lead=0.0145) - 0.008
+            below = pages.para(fig, below, glossary, size=7.6, width=wrap_gloss, lead=0.013, color=pages.MUTED)
+            ax = fig.add_axes([chart_x, y - 0.028 - chart_h, pages.R - chart_x, chart_h])
+            data_charts.readiness_learning_curve(readiness, title=lc_title, ax=ax)
+            return min(below, y - chart_total_h)
 
-    flow.block(max(prose_h, chart_total_h), overview_beside)
+        flow.block(max(prose_h, chart_total_h), overview_beside)
 
     if not readiness.findings.empty:
         shown = readiness.findings.drop(columns="count").fillna("")
@@ -978,3 +1051,292 @@ def archive(
         size=card_size,
     )
     return Section(pages=[build], frames={unreadable_frame: unreadable}, summary=card, about=[source.name])
+
+
+# Bateman diagnostic category styling matching `bateman_manifold` scatter markers/colors:
+# (category, label, accent_color, tint_fill, border_color, key_blurb, section_blurb)
+BATEMAN_META = [
+    (
+        "unit_mismatch",
+        "Unit mismatch",
+        pages.ACCENTS[3],
+        "#FDF2F4",
+        "#F3C6CF",
+        "~10x / 60x / 100x / 1000x off Bateman",
+        "Shape or mass-balance ratio sits near a unit conversion factor (10x, 60x min/h, 100x, 1000x) — "
+        "inspect units on Cmax, AUCinf, Tmax, t1/2, or F%.",
+    ),
+    (
+        "impossible_shape",
+        "Impossible shape",
+        "#9F1239",
+        "#FFF1F2",
+        "#FECDD3",
+        "Cmax * Tmax / AUCinf exceeds 1/e (0.368)",
+        "Peak-area ratio exceeds the hard 1-compartment Bateman ceiling (1/e = 0.368) — "
+        "indicates lag time, missed early curve, or time-unit mismatch.",
+    ),
+    (
+        "hard_bound",
+        "Hard bound",
+        "#B42318",
+        "#FEF3F2",
+        "#FECDCA",
+        "Non-positive value, Vss < 0.04, or AUClast > AUCinf",
+        "Physically impossible parameter value or AUClast exceeding AUCinf — inspect source record.",
+    ),
+    (
+        "mass_balance_mismatch",
+        "Mass balance",
+        "#0369A1",
+        "#F0F9FF",
+        "#BAE6FD",
+        "AUCinf disagrees with F * Dose / CL",
+        "Observed AUCinf diverges from F * Dose / CL — check nonlinear clearance at high PO dose or IV pairing.",
+    ),
+    (
+        "multi_compartment",
+        "Multi-comp",
+        pages.ACCENTS[2],
+        "#FEF7EC",
+        "#F4D5A6",
+        "Sharp peak above e^-x (alpha/beta distribution)",
+        "Cmax sits well above the 1-compartment Bateman curve for its terminal slope — "
+        "classic 2-compartment rapid distribution peak or over-extrapolated t1/2.",
+    ),
+    (
+        "prolonged_abs",
+        "Prolonged abs",
+        pages.ACCENTS[4],
+        "#F5F2FD",
+        "#D7C8F6",
+        "Blunted peak below e^-x (flat / missed Cmax)",
+        "Cmax sits well below the Bateman curve — indicates solubility-limited/prolonged absorption, "
+        "double peaks, or coarse sampling that missed true Cmax.",
+    ),
+    (
+        "flip_flop",
+        "Flip-flop / ka",
+        pages.ACCENTS[0],
+        "#EFF8F7",
+        "#BBE2DD",
+        "lambda_z * Tmax > 1 or implied ka out of bounds",
+        "Absorption appears slower than elimination (flip-flop kinetics) or implied ka lies outside "
+        "typical oral absorption bounds.",
+    ),
+]
+
+
+def bateman_quality(
+    result: "BatemanQuality",
+    title: str = "Bateman PK consistency",
+    name: str = "bateman",
+    about: Optional[str] = None,
+) -> Section:
+    """Bateman PK consistency section: manifold hero chart, findings, and color-coded row triage.
+
+    Args:
+        result (BatemanQuality): Output of `data_quality.bateman.bateman_quality`.
+        title (str): Page headline and summary card title. Defaults to "Bateman PK consistency".
+        name (str): Prefix for this section's published frames. Defaults to "bateman".
+        about (Optional[str]): Artifact name for linking report notes.
+
+    Returns:
+        Section: Pages, summary card, and frames `<name>_findings`, `<name>_rows`, `<name>_flagged`.
+    """
+    findings_frame = f"{name}_findings"
+    rows_frame = f"{name}_rows"
+    flagged_frame = f"{name}_flagged"
+    about_list = [about] if about else []
+    counts = result.rows["category"].value_counts().to_dict() if not result.rows.empty else {}
+
+    def build(report: Report):
+        flow = Paginator(report, title, result.verdict)
+        flow.notes(about_list)
+        fit_str = f"{100 * result.fit_rate:.0f}%" if np.isfinite(result.fit_rate) else "n/a"
+        med_shape = f"{result.median_shape_ratio:.2f}" if np.isfinite(result.median_shape_ratio) else "n/a"
+        n_defects = sum(int(counts.get(k, 0)) for k in ("hard_bound", "unit_mismatch", "impossible_shape"))
+        n_phys = sum(int(counts.get(k, 0)) for k in ("multi_compartment", "prolonged_abs", "flip_flop"))
+        tiles = [
+            ("Evaluated", f"{result.n_evaluated:,}"),
+            ("Fit Bateman", fit_str),
+            ("Unit / Hard", f"{n_defects:,}"),
+            ("Non-1-comp", f"{n_phys:,}"),
+            ("Median shape", med_shape),
+        ]
+        flow.tiles(tiles)
+        flow.para(result.summary_text(), size=8.8)
+
+        # Hero Bateman Manifold chart + 4-card color-coded summary key beside it
+        above, hero_h, below_pad = 0.028, 0.34, 0.048
+        key_cats = [
+            BATEMAN_META[0],  # unit_mismatch
+            BATEMAN_META[4],  # multi_compartment
+            BATEMAN_META[5],  # prolonged_abs
+            BATEMAN_META[6],  # flip_flop
+        ]
+
+        def draw_hero_bateman(fig, y):
+            top = y - above
+            bot = top - hero_h
+            ax = fig.add_axes([0.13, bot, 0.515, hero_h])
+            data_charts.bateman_manifold(result, title="Dimensionless Bateman manifold (y = e^-x)", ax=ax)
+
+            kx0, kx1 = 0.675, pages.R
+            card_gap = 0.011
+            card_h = (hero_h - card_gap * (len(key_cats) - 1)) / len(key_cats)
+            for idx, (cat_key, label, accent, tint, border, blurb, _) in enumerate(key_cats):
+                cnt = int(counts.get(cat_key, 0))
+                cy1 = top - idx * (card_h + card_gap)
+                cy0 = cy1 - card_h
+                active = cnt > 0
+                pages.panel(
+                    fig,
+                    kx0,
+                    cy0,
+                    kx1,
+                    cy1,
+                    fill=tint if active else pages.PANEL,
+                    edge=border if active else pages.RULE,
+                )
+                fig.add_artist(
+                    Line2D(
+                        [kx0 + 0.0045, kx0 + 0.0045],
+                        [cy0 + 0.006, cy1 - 0.006],
+                        color=accent if active else pages.MUTED,
+                        lw=3.0,
+                        solid_capstyle="round",
+                        transform=fig.transFigure,
+                    )
+                )
+                pages.badge(fig, kx0 + 0.014, cy1 - 0.009, label, accent if active else pages.MUTED)
+                fig.text(
+                    kx1 - 0.012,
+                    cy1 - 0.0166,
+                    f"{cnt:,}",
+                    fontsize=11.5,
+                    color=accent if active else pages.MUTED,
+                    ha="right",
+                    va="center",
+                ).set(fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT)
+                pages.para(
+                    fig,
+                    cy1 - 0.032,
+                    blurb,
+                    size=7.3,
+                    width=31,
+                    lead=0.0135,
+                    color=pages.BODY if active else pages.MUTED,
+                    x=kx0 + 0.014,
+                    gap=0.0,
+                )
+            return bot - below_pad
+
+        flow.block(above + hero_h + below_pad, draw_hero_bateman)
+
+        if not result.findings.empty:
+            shown = result.findings.drop(columns="count").fillna("")
+            shown = shown.assign(detail=shown["detail"].map(lambda d: _clip(d, 56)))
+            cols = ["check", "column", "severity", "value", "detail"]
+            flow.label("Bateman consistency findings")
+            flow.table(
+                cols,
+                _rows(shown, cols, width=60),
+                frame=findings_frame,
+                count=len(result.findings),
+                sample=len(result.findings) > SHOW_ALL_MAX,
+            )
+
+        # Color-coded category sections below for each non-empty flagged category
+        bcols = result.key_cols + ["cmax", "tmax", "auc_inf", "half_life", "shape_ratio", "implied_ka"]
+        if "auc_ratio" in result.rows.columns and result.rows["auc_ratio"].notna().any():
+            bcols.append("auc_ratio")
+
+        any_flagged = False
+        for cat_key, label, accent, tint, border, _, desc in BATEMAN_META:
+            cat_df = result.rows[result.rows["category"] == cat_key]
+            if cat_df.empty:
+                continue
+            any_flagged = True
+            shown_rows = _rows(cat_df, bcols, width=22)
+            desc_lines = textwrap.wrap(desc, 108)
+            banner_h = 0.033 + len(desc_lines) * 0.0145 + 0.007
+            needed = banner_h + 0.008 + TABLE_HEAD + min(len(shown_rows), 3) * TABLE_ROW
+            if not flow._fits(needed):
+                flow.turn()
+
+            pct = 100.0 * len(cat_df) / max(result.n_evaluated, 1)
+            count_str = f"{len(cat_df):,} {'row' if len(cat_df) == 1 else 'rows'} ({pct:.1f}%)"
+
+            def draw_banner(
+                fig,
+                y,
+                _h=banner_h,
+                _tint=tint,
+                _border=border,
+                _accent=accent,
+                _label=label,
+                _count=count_str,
+                _lines=desc_lines,
+            ):
+                pages.panel(fig, pages.L, y - _h, pages.R, y, fill=_tint, edge=_border)
+                fig.add_artist(
+                    Line2D(
+                        [pages.L + 0.0045, pages.L + 0.0045],
+                        [y - _h + 0.006, y - 0.006],
+                        color=_accent,
+                        lw=3.4,
+                        solid_capstyle="round",
+                        transform=fig.transFigure,
+                    )
+                )
+                tx = pages.L + 0.018
+                right = pages.badge(fig, tx, y - 0.009, _label, _accent)
+                fig.text(right + 0.012, y - 0.0166, _count, fontsize=8.8, color=pages.INK, va="center").set(
+                    fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT
+                )
+                pages.para(
+                    fig,
+                    y - 0.032,
+                    "\n".join(_lines),
+                    size=8.3,
+                    width=112,
+                    lead=0.0145,
+                    color=pages.BODY,
+                    x=tx,
+                    gap=0.0,
+                )
+                return y - _h - 0.008
+
+            flow.block(banner_h + 0.008, draw_banner)
+            flow.table(bcols, shown_rows)
+            if len(cat_df) > SHOW_ALL_MAX:
+                loc = flow.report.location(flagged_frame)
+                note = f"Showing the first {len(shown_rows):,} of {len(cat_df):,} {label.lower()} rows."
+                if loc:
+                    note += f" Full flagged table: DFStore {loc}"
+                flow.para(note, size=8.0, color=pages.MUTED)
+            flow.gap(0.010)
+
+        if any_flagged:
+            flow.where(rows_frame, len(result.rows))
+        return flow.figs
+
+    fit_hero = (f"{100 * result.fit_rate:.0f}%", "fit Bateman") if np.isfinite(result.fit_rate) else ("0", "evaluated")
+    card = Summary(
+        title,
+        result.verdict,
+        [
+            ("Evaluated", f"{result.n_evaluated:,}"),
+            ("Fit", f"{result.n_ok:,}"),
+            ("Flagged", f"{len(result.flagged):,}"),
+            ("Shape med", f"{result.median_shape_ratio:.2f}" if np.isfinite(result.median_shape_ratio) else "n/a"),
+        ],
+        (lambda ax: data_charts.bateman_manifold(result, ax=ax)) if result.n_evaluated else None,
+        hero=fit_hero,
+        needs_action=result.has_warnings,
+    )
+    frames = {findings_frame: result.findings, rows_frame: result.rows}
+    if not result.flagged.empty:
+        frames[flagged_frame] = result.flagged
+    return Section(pages=[build], frames=frames, summary=card, about=about_list)

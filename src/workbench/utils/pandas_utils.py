@@ -946,6 +946,7 @@ class NoiseFloor:
     groups: int
     rows: int
     replicates: pd.DataFrame
+    alt: Optional["NoiseFloor"] = None
 
     @property
     def exceeds_spread(self) -> bool:
@@ -1026,6 +1027,16 @@ class NoiseFloor:
             return float("nan")
         return float(self.replicates["mean"].corr(self.replicates["sd"], method="spearman"))
 
+    def scattered(self) -> pd.DataFrame:
+        """Each replicated key's share of the pooled sum of squares, most scattered first."""
+        reps = self.replicates.copy()
+        if reps.empty:
+            return reps.assign(ss=pd.Series(dtype=float), share=pd.Series(dtype=float))
+        reps["ss"] = (reps["n"] - 1) * reps["sd"] ** 2
+        total_ss = float(reps["ss"].sum())
+        reps["share"] = reps["ss"] / total_ss if total_ss > 0 else 0.0
+        return reps.sort_values("ss", ascending=False, kind="stable").reset_index(drop=True)
+
 
 def noise_floor(
     df: pd.DataFrame, target: str, replicate_key: Union[str, List[str]], log_scale: Optional[bool] = None
@@ -1067,6 +1078,81 @@ def noise_floor(
     sd = float(np.sqrt(squares.sum() / freedom)) if freedom else float("nan")
     total_sd = float(values.std()) if len(values) > 1 else float("nan")
     return NoiseFloor(target, keys, log_scale, sd, total_sd, len(replicates), int(replicates["n"].sum()), replicates)
+
+
+def noise_floor_comparison(
+    df: pd.DataFrame,
+    target: str,
+    replicate_key: Union[str, List[str]],
+    condition_cols: Optional[List[str]] = None,
+) -> pd.DataFrame:
+    """Compare replicate noise floors across linear vs. log10 scales and optional condition keys.
+
+    Useful for diagnosing whether noise is proportional (log10 stabilizes trend and outlier
+    concentration) and whether holding an experimental condition (e.g. dose, vehicle) fixed
+    shrinks within-key disagreement.
+
+    Args:
+        df (pd.DataFrame): Input DataFrame.
+        target (str): The measured column.
+        replicate_key (Union[str, List[str]]): Base entity key(s), e.g. compound ID.
+        condition_cols (Optional[List[str]]): Extra condition column(s) tested individually on
+            top of `replicate_key` (e.g. `["dose_mg_per_kg", "vehicle"]`).
+
+    Returns:
+        pd.DataFrame: One row per (key, scale) combination with SD, 95% CI, median key SD,
+            top-5% variance share, mean-SD Spearman trend, single-row max R², and 3-mean max R².
+    """
+    base_keys = [replicate_key] if isinstance(replicate_key, str) else list(replicate_key)
+    key_specs: List[Tuple[str, List[str]]] = [(", ".join(base_keys), base_keys)]
+    for col in condition_cols or []:
+        if col in df.columns and col not in base_keys:
+            key_specs.append((f"{', '.join(base_keys)} + {col}", base_keys + [col]))
+
+    vals = pd.to_numeric(df[target], errors="coerce")
+    has_positive = bool((vals.dropna() > 0).any())
+    scales = (False, True) if has_positive else (False,)
+
+    rows = []
+    for label, keys in key_specs:
+        for on_log in scales:
+            nf = noise_floor(df, target, keys, log_scale=on_log)
+            if not nf.groups:
+                continue
+            lo, hi = nf.sd_interval()
+            rows.append(
+                {
+                    "keyed_on": label,
+                    "scale": "log10" if on_log else "linear",
+                    "groups": nf.groups,
+                    "rows": nf.rows,
+                    "sd": nf.sd,
+                    "ci_low": lo,
+                    "ci_high": hi,
+                    "median_sd": nf.median_sd,
+                    "top_share": nf.top_share,
+                    "trend": nf.trend,
+                    "max_r2": nf.max_r2,
+                    "max_r2_mean3": nf.max_r2_of_mean(3),
+                    "fold": nf.fold,
+                }
+            )
+    cols = [
+        "keyed_on",
+        "scale",
+        "groups",
+        "rows",
+        "sd",
+        "ci_low",
+        "ci_high",
+        "median_sd",
+        "top_share",
+        "trend",
+        "max_r2",
+        "max_r2_mean3",
+        "fold",
+    ]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def _column_tokens(name: str) -> set:
@@ -1287,7 +1373,15 @@ def data_quality(
     rows = pd.concat(row_frames, ignore_index=True) if row_frames else pd.DataFrame(columns=row_columns)
     noise = None
     if target and (replicate_key or key_cols):
-        noise = noise_floor(df, target, replicate_key or key_cols, log_scale=log_scale)
+        rep_key = replicate_key or key_cols
+        noise = noise_floor(df, target, rep_key, log_scale=log_scale)
+        # Attach the alternate scale when the target has positive values (for linear vs. log10 comparison)
+        if noise.groups:
+            target_num = pd.to_numeric(df[target], errors="coerce").dropna()
+            if (target_num > 0).any() and (noise.log or (target_num > 0).all()):
+                alt_nf = noise_floor(df, target, rep_key, log_scale=not noise.log)
+                if alt_nf.groups:
+                    noise.alt = alt_nf
 
     readiness_result = None
     if readiness and target and target in df.columns:
@@ -1301,6 +1395,7 @@ def data_quality(
                     df,
                     target=target,
                     key=key,
+                    replicate_key=replicate_key,
                     features=features,
                     smiles_col=smiles_col,
                     log_scale=log_scale,

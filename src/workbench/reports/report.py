@@ -411,6 +411,11 @@ class Report:
                 store.delete(f"/{name}")
 
     @staticmethod
+    def _prefix_width(prefix: str, size: float) -> float:
+        """Measured width of a bold prefix plus one space (matplotlib strips trailing whitespace)."""
+        return pages.text_width(prefix, size, pages.HEADING_FONT) + 0.0048
+
+    @staticmethod
     def _wrap_bullet(item: str, first_w: float, full_w: float, size: float) -> Tuple[Optional[str], List[str]]:
         """Split a filter/artifact bullet into an optional bold artifact 'Prefix:' and measured wrapped body lines."""
         head, sep, tail = item.partition(": ")
@@ -418,7 +423,7 @@ class Report:
             prefix, body = f"{head}:", tail
         else:
             prefix, body = None, item
-        pw = pages.text_width(f"{prefix} ", size, pages.HEADING_FONT) if prefix else 0.0
+        pw = Report._prefix_width(prefix, size) if prefix else 0.0
         drop_first = bool(prefix and first_w - pw < 0.15)
         avail = full_w if (not prefix or drop_first) else (first_w - pw)
         words, lines, current = body.split(), ([""] if drop_first else []), ""
@@ -479,7 +484,7 @@ class Report:
                         color=pages.INK,
                         va="top",
                     )
-                    pw = pages.text_width(f"{prefix} ", size, pages.HEADING_FONT)
+                    pw = self._prefix_width(prefix, size)
                     if lines[0]:
                         fig.text(x_text + pw, cy, lines[0], fontsize=size, color=pages.BODY, va="top")
                 else:

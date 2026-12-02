@@ -18,6 +18,8 @@ from workbench.utils.plots.data import (  # noqa: E402
     quality_counts,
     readiness_learning_curve,
     readiness_oof,
+    readiness_variogram,
+    replicate_ceiling_curve,
 )
 
 
@@ -171,6 +173,25 @@ def test_readiness_plots_render_oof_and_learning_curve():
 
     fig_oof = readiness_oof(mr, title="OOF")
     fig_lc = readiness_learning_curve(mr, title="LC")
+    fig_vg = readiness_variogram(mr, title="VG")
     assert fig_oof.axes[0].get_title(loc="left") == "OOF"
     assert fig_lc.axes[0].get_title(loc="left") == "LC"
+    assert fig_vg.axes[0].get_title(loc="left") == "VG"
     assert len(fig_lc.axes[0].lines) >= 2
+    assert len(fig_vg.axes[0].lines) >= 2
+
+
+def test_replicate_ceiling_curve_overlays_alt_scale():
+    rng = np.random.default_rng(3)
+    means = np.repeat(10 ** rng.uniform(0.5, 2.0, 40), 3)
+    df = pd.DataFrame(
+        {
+            "arm": [f"a{i}" for i in range(120)],
+            "cpd": np.repeat(np.arange(40), 3),
+            "y": means * rng.lognormal(0, 0.2, 120),
+        }
+    )
+    dq = data_quality(df, key="arm", target="y", replicate_key="cpd", log_scale=False, readiness=False)
+    fig = replicate_ceiling_curve(dq.noise, title="Ceiling")
+    assert fig.axes[0].get_title(loc="left") == "Ceiling"
+    assert len(fig.axes[0].lines) == 2  # both linear and log10 curves drawn

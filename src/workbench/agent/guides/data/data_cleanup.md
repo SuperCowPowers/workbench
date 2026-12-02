@@ -93,17 +93,19 @@ result at `result.readiness` (pass `readiness=False` to skip).
 ```python
 from workbench.algorithms.models.model_readiness import model_readiness
 
-mr = model_readiness(df, target="logd", key="compound_id")  # SMILES-only or pass features=[...]
+mr = model_readiness(df, target="logd", key="compound_id")  # pass replicate_key= on multi-arm tables
 mr.verdict          # concise headline ("strong signal", "collapses toward the mean", ...)
 mr.findings         # signal, outlier_loss, scale_gain, local_noise, sparsity, metadata_shift, suspects
 mr.probes           # 5-fold OOF XGBoost MSE, XGBoost Huber, Ridge, kNN (+ alternate scale)
+mr.variogram        # empirical semivariogram: distinct-compound target SD vs. similarity bin
 mr.suspects         # unit_suspect and label_suspect rows, worst oof_z first
 mr.metadata_shifts  # low-cardinality columns / years whose OOF residuals shift systematically
 ```
 
 `ModelReadiness` answers *"is my data ready for modeling, and why does a model struggle?"*:
+- **Grouped CV on `replicate_key`** keeps repeated measurements of the same compound in one fold and excludes same-key replicates from kNN/variogram stats so assay repeats never leak into structural probes.
 - **MSE vs. Huber / log10** catches extreme outliers poisoning squared loss or an unmodeled log scale.
-- **Local R² ceiling** (`1 - (local_sd / global_sd)^2`) bounds achievable R² from 1-NN variance even without replicate keys.
+- **Semivariogram + Local R² ceiling** (`mr.variogram`, `1 - (local_sd / global_sd)^2`) tracks pairwise target SD across similarity bins and anchors against the replicate noise floor at similarity 1.0 (`noise_floor_comparison` + `NoiseFloor.scattered()` compare linear vs. log10 and nested condition keys).
 - **Learning curve + Y-scrambling** separates pure noise, data scarcity (curve still rising), and noise ceilings (curve flat).
 - **Compound triage** splits high-error rows into `unit_suspect` (power-of-10 ratios), `label_suspect` (tight consistent neighborhood + multi-model agreement), `noisy_pocket` (neighbors disagree too), and `sparse_ood` (isolated chemistry).
 

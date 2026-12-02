@@ -41,6 +41,7 @@ report.save(out_pdf)
 |---|---|---|
 | `sections.comparison` | `compare_keyed(left, right, on=...)` | how rows were compared, a Venn of the overlap, what is fine and what needs a look, then the rows to look at |
 | `sections.data_quality` | `data_quality(df, key=...)` | findings worst first beside a box plot per column with outliers, the target's noise floor, model readiness (OOF scatter, learning curve, suspect compounds), then the rows behind each warning |
+| `sections.bateman_quality` | `bateman_quality(df, ...)` | hero Bateman manifold plot (`y = e^-x`), findings table, and color-coded row triage (`unit_mismatch`, `impossible_shape`, `multi_compartment`, `prolonged_abs`, `flip_flop`, `mass_balance_mismatch`) |
 | `sections.performance` | a predictions frame | metric tiles, predicted vs measured, error histogram, breakout by a column, largest errors |
 | `sections.archive` | `Archive.read(...)` | where the Archive is, files read and unreadable, the reasons |
 
@@ -73,21 +74,22 @@ Section options worth knowing:
   RMSE and R² no model can beat on data that noisy. Set `replicate_key` to what was measured
   (the compound, not the row id) and `log_scale` to the scale a model is fit on; it defaults to
   log10 for a positive, skewed target, which can double the R² ceiling. `noise_floor(df, target,
-  replicate_key)` in `pandas_utils` gives the same estimate alone.
-  The section gives the ceiling against one row and against the mean of the typical repeat
-  count (`max_r2_of_mean(n)`): that gap is the per-row or per-aggregate modeling decision. It
-  also says when a few keys carry the pooled SD (`concentrated`, beside `median_sd`), when the
-  spread moves with the value (`trend`), and withholds the ceiling when repeats disagree more
-  than the whole target spreads (`exceeds_spread`): the replicated keys are not representative.
+  replicate_key)` and `noise_floor_comparison(df, target, replicate_key, condition_cols=...)` in
+  `pandas_utils` give the same estimate alone (plus `NoiseFloor.scattered()` for per-key variance
+  share). When the target is positive, `data_quality` attaches the alternate scale at `noise.alt`,
+  and `sections.data_quality` renders a linear-vs-log10 comparison table alongside
+  `replicate_spread` and `replicate_ceiling_curve` (`max_r2_of_mean(n)`).
 - `data_quality(..., target=..., features=..., smiles_col=..., metadata_cols=...)` also runs
   `model_readiness` automatically when `features` or a `smiles` column is present (`N >= 25`),
-  adding a **Model readiness** subsection with XGBoost MSE/Huber, Ridge, and kNN probes, the
-  local R² ceiling, OOF predicted-vs-measured and learning-curve plots, metadata residual
-  shifts, and suspect compounds (`unit_suspect`, `label_suspect`). Published frames:
-  `<name>_readiness_findings`, `<name>_readiness_probes`, `<name>_readiness_rows`,
-  `<name>_readiness_suspects`, and `<name>_readiness_metadata`. Call `model_readiness(df, target, ...)`
-  in `workbench.algorithms.models.model_readiness` for the analysis alone, or pass
-  `readiness=False` to skip it.
+  grouping CV folds by `replicate_key` when keys repeat. It adds a **Model readiness** subsection
+  with XGBoost MSE/Huber, Ridge, and kNN probes, the empirical chemical **semivariogram**
+  (`readiness_variogram`, anchored against the replicate floor at similarity 1.0), learning curve,
+  metadata residual shifts, and a hero **Compound triage** OOF scatter with color-coded category
+  sections below. Published frames: `<name>_readiness_findings`, `<name>_readiness_probes`,
+  `<name>_readiness_rows`, `<name>_readiness_suspects`, `<name>_readiness_metadata`, and
+  `<name>_readiness_variogram`. Call `model_readiness(df, target, ...)` in
+  `workbench.algorithms.models.model_readiness` for the analysis alone, or pass `readiness=False`
+  to skip it.
 - `about=` on `data_quality` and `performance` names the artifact the frame came from, so the
   report's notes on it show there. Keep section `title=` concise (~40 chars) and put full
   artifact names in `about=` or `filters=`. A comparison is about both its sides.
@@ -182,7 +184,8 @@ fit and save are done by the report.
 The section charts work on their own, each taking an optional `ax`:
 `workbench.utils.plots.performance` (`pred_vs_actual`, `residuals`, `breakout_bars`) and
 `workbench.utils.plots.data` (`overlap_venn`, `one_sided_bars`, `quality_list`, `outlier_box`,
-`replicate_spread`, `readiness_oof`, `readiness_learning_curve`).
+`replicate_spread`, `replicate_ceiling_curve`, `readiness_oof`, `readiness_learning_curve`,
+`readiness_variogram`, `bateman_manifold`).
 
 ## Writing a report that reads
 
@@ -211,7 +214,11 @@ The section charts work on their own, each taking an optional `ax`:
   mathtext for mathematical axis labels.
 - **Titles state conclusions**, left-aligned: "Fit quality degrades with flag load", not
   "GMFE vs flags".
-- **Short prose.** About four lines per block, with a label and a number or figure beside it.
+- **Avoid text walls — write for skimmers.** Humans do not read dense multi-paragraph prose blocks
+  packed with numbers. Keep any `flow.para()` to 2–3 lines max, never stack two dense paragraphs
+  back-to-back, and break multi-point findings, caveats, or metric walk-throughs into scannable
+  bullets (`flow.lines`), sub-headings (`flow.heading`), KPI tiles (`flow.tiles`), highlighted
+  table rows (`hl_row=`), callouts/color accents, or visuals.
 - Exemplars: one clean and one broken, not two clean.
 
 ## Page craft (`workbench.utils.plots.report`)

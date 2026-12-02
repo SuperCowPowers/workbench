@@ -90,6 +90,36 @@ pair produces a curve that is visibly flat or vertical. See the `plotting` guide
 If the source data carries measured exposure, `AUC = F * dose / CL` is a direct
 reproduction test rather than a plausibility one — the strongest check available.
 
+## 3b. Bateman row-level consistency (`workbench.utils.data_quality.bateman`)
+
+For oral PK summary rows (`Cmax`, `Tmax`, `AUCinf`, `t1/2`, optional `Dose`, `F%`, `CL`, `Vss`),
+`bateman_quality()` tests whether each row is mutually consistent with the 1-compartment Bateman
+equation — gracefully adapting to whichever columns are present and optionally loading customer
+column/unit maps from a named `ParameterStore` entry:
+
+```python
+from workbench.utils.data_quality import bateman_quality
+
+bq = bateman_quality(df, param_key="/harmony/data_quality/bateman_pk")  # or columns={...}, units={...}
+bq.verdict       # e.g. "78% fit Bateman (62 of 284 flagged; top: multi compartment)"
+bq.findings      # DataQuality schema: hard_bound, unit_mismatch, impossible_shape, mass_balance_mismatch, ...
+bq.flagged       # flagged rows with shape_ratio, implied_ka, auc_ratio, and category
+```
+
+Key checks and `ka` modes:
+- **Dimensionless Bateman shape invariant:** `shape_ratio = Cmax / (AUCinf * lambda_z * exp(-lambda_z * Tmax))`
+  equals `1.0` identically for any `Dose`, `F`, `V`, and `ka` (normal or flip-flop). Ratios well above `1`
+  indicate 2-compartment peaks or unit errors; ratios well below `1` indicate prolonged/blunted absorption
+  or missed `Cmax`; `Cmax * Tmax / AUCinf > 1/e (0.368)` is mathematically impossible under 1-comp Bateman.
+- **`ka` modes:** `ka="infer"` (default) solves exact implied `ka` per row via `solve_implied_ka(ke, tmax)`;
+  pass `ka=1.0` (or `ka="assume", assumed_ka=1.0`) or `ka="both"` to also score forward predictions at fixed `ka`.
+- **Supraphysiological `%F`:** `%F > 100%` is *not* treated as a `hard_bound` (1 mpk IV + escalating PO doses
+  legitimately exceed 100% under saturable clearance). Instead, `100% < F <= f_warn_pct` (default `200%`) logs
+  `f_above_100` (`info`), and `F > f_warn_pct` emits a `warn` `f_extreme` finding (with an `f_extreme` column on
+  `bq.rows`).
+- **Report integration:** drop `sections.bateman_quality(bq)` straight into a `Report` (includes the
+  dimensionless `bateman_manifold` chart `y = exp(-x)` and color-coded category sections).
+
 ## 4. Modeling artifacts
 
 These are bad *predictions* rather than bad data, and each has a specific cause:

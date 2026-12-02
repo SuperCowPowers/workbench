@@ -32,8 +32,8 @@ import pandas as pd
 from scipy.sparse import csr_matrix, hstack, issparse
 from scipy.stats import spearmanr
 from sklearn.linear_model import Ridge
-from sklearn.metrics import mean_absolute_error, r2_score
-from sklearn.model_selection import KFold
+from sklearn.metrics import mean_absolute_error, pairwise_distances, r2_score
+from sklearn.model_selection import GroupKFold, KFold
 from sklearn.preprocessing import StandardScaler
 from xgboost import XGBRegressor
 
@@ -69,8 +69,16 @@ _META_WARN_ETA2 = 0.05
 _META_INFO_ETA2 = 0.02
 _META_INFO_SPAN_SD = 0.30
 
-# Similarity bins for performance breakdown
+# Similarity bins for performance breakdown and semivariogram
 _SIM_BINS = [(0.0, 0.3, "<0.3"), (0.3, 0.5, "0.3-0.5"), (0.5, 0.7, "0.5-0.7"), (0.7, 1.01, ">=0.7")]
+_VARIOGRAM_BINS = [
+    (0.0, 0.25, "<0.25"),
+    (0.25, 0.40, "0.25-0.40"),
+    (0.40, 0.55, "0.40-0.55"),
+    (0.55, 0.70, "0.55-0.70"),
+    (0.70, 0.85, "0.70-0.85"),
+    (0.85, 1.01, "0.85-1.0"),
+]
 
 # Severity sort order matching pandas_utils.SEVERITY_ORDER
 _SEVERITY_ORDER = {"warn": 0, "info": 1, "ok": 2}
@@ -144,6 +152,8 @@ class ModelReadiness:
     power10_counts: Dict[str, int] = field(default_factory=dict)
     rows: pd.DataFrame = field(default_factory=pd.DataFrame)
     findings: pd.DataFrame = field(default_factory=pd.DataFrame)
+    variogram: pd.DataFrame = field(default_factory=pd.DataFrame)
+    grouped_by: Optional[List[str]] = None
 
     @property
     def local_r2_ceiling(self) -> float:
@@ -226,8 +236,9 @@ class ModelReadiness:
     def summary_text(self) -> str:
         """Plain-English paragraph explaining what enables or limits predictability."""
         scale = "log10 " if self.log else ""
+        cv_desc = f"5-fold grouped CV (by {', '.join(self.grouped_by)})" if self.grouped_by else "5-fold cheap models"
         parts = [
-            f"Over {self.n_rows:,} rows ({self.feature_source}), 5-fold cheap models on {scale}{self.target} "
+            f"Over {self.n_rows:,} rows ({self.feature_source}), {cv_desc} on {scale}{self.target} "
             f"reach XGBoost R² {self.xgb_r2:.2f} (Huber {self.huber_r2:.2f}, Ridge {self.ridge_r2:.2f}, "
             f"kNN {self.knn_r2:.2f}; Spearman {self.xgb_spearman:.2f}) against a Y-scrambled baseline of "
             f"{self.y_scramble_r2:.2f}."
@@ -318,6 +329,24 @@ def _smiles_to_features(smiles_series: pd.Series, n_bits: int = 1024) -> Tuple[c
     return X, valid
 
 
+def _make_folds(
+    n: int, n_splits: int = 5, groups: Optional[np.ndarray] = None, seed: int = 42
+) -> List[Tuple[np.ndarray, np.ndarray]]:
+    """Build CV train/val index splits, grouping by `groups` when repeated keys exist."""
+    idx = np.arange(n)
+    if groups is not None:
+        uniq = np.unique(groups)
+        if len(uniq) >= 2:
+            splits = min(n_splits, len(uniq))
+            # Deterministically shuffle group order so GroupKFold isn't sensitive to input row ordering
+            perm = np.random.default_rng(seed).permutation(len(uniq))
+            rank_map = {g: int(r) for g, r in zip(uniq, perm)}
+            shuffled_groups = np.array([rank_map[g] for g in groups], dtype=int)
+            return list(GroupKFold(n_splits=splits).split(idx, groups=shuffled_groups))
+    splits = min(n_splits, max(2, n // 5))
+    return list(KFold(n_splits=splits, shuffle=True, random_state=seed).split(idx))
+
+
 def _cv_xgb(
     X,
     y: np.ndarray,
@@ -326,12 +355,11 @@ def _cv_xgb(
     n_estimators: int = 140,
     max_depth: int = 5,
     seed: int = 42,
+    groups: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Out-of-fold predictions from a fast XGBoost regressor."""
-    splits = min(n_splits, max(2, len(y) // 5))
-    kf = KFold(n_splits=splits, shuffle=True, random_state=seed)
     oof = np.empty(len(y), dtype=float)
-    for tr, va in kf.split(X):
+    for tr, va in _make_folds(len(y), n_splits=n_splits, groups=groups, seed=seed):
         model = XGBRegressor(
             n_estimators=n_estimators,
             max_depth=max_depth,
@@ -349,10 +377,8 @@ def _cv_xgb(
     return oof
 
 
-def _cv_ridge(X, y: np.ndarray, n_splits: int = 5, seed: int = 42) -> np.ndarray:
+def _cv_ridge(X, y: np.ndarray, n_splits: int = 5, seed: int = 42, groups: Optional[np.ndarray] = None) -> np.ndarray:
     """Out-of-fold predictions from standardized Ridge regression (handles dense & sparse X)."""
-    splits = min(n_splits, max(2, len(y) // 5))
-    kf = KFold(n_splits=splits, shuffle=True, random_state=seed)
     oof = np.empty(len(y), dtype=float)
     sparse_x = issparse(X)
     if not sparse_x:
@@ -367,7 +393,7 @@ def _cv_ridge(X, y: np.ndarray, n_splits: int = 5, seed: int = 42) -> np.ndarray
         X_clean = X
 
     alpha = 10.0 if X_clean.shape[1] > 100 else 1.0
-    for tr, va in kf.split(X_clean):
+    for tr, va in _make_folds(len(y), n_splits=n_splits, groups=groups, seed=seed):
         scaler = StandardScaler(with_mean=not sparse_x)
         X_tr = scaler.fit_transform(X_clean[tr])
         X_va = scaler.transform(X_clean[va])
@@ -442,6 +468,108 @@ def _knn_loo(prox, y: np.ndarray, group_keys: Optional[np.ndarray] = None, k: in
         "neighbor_median": neighbor_median,
         "neighbor_spread": neighbor_spread,
     }
+
+
+def _compute_variogram(
+    prox,
+    y: np.ndarray,
+    y_std: float,
+    nn1_dist: np.ndarray,
+    group_keys: Optional[np.ndarray] = None,
+    seed: int = 42,
+) -> pd.DataFrame:
+    """Empirical semivariogram: distinct-compound target SD vs. similarity bin.
+
+    Measures ``sqrt(mean((y_i - y_j)^2) / 2)`` across similarity bands so values sit on the
+    exact same scale as ``global_sd`` and ``NoiseFloor.sd``. Excludes same-key replicate pairs
+    so replicate noise stays cleanly separated from structural neighborhood smoothness.
+    """
+    cols = ["bin", "sim_low", "sim_high", "sim_mid", "n_pairs", "sd", "mad_sd", "implied_r2"]
+    n = len(y)
+    if n < 10 or y_std <= 0:
+        return pd.DataFrame(columns=cols)
+
+    is_fp = hasattr(prox, "_add_similarity_column")
+    X_p = prox._transform_features(prox.df)
+    med_d = float(np.median(nn1_dist)) if not is_fp else 1.0
+
+    def _to_sim(d: np.ndarray) -> np.ndarray:
+        if is_fp:
+            return np.clip(1.0 - d, 0.0, 1.0)
+        return np.exp(-d / (med_d + 1e-9)) if med_d > 0 else np.ones_like(d, dtype=float)
+
+    if n <= 1500:
+        if is_fp and hasattr(prox.nn, "pairwise_ruzicka_matrix"):
+            D = prox.nn.pairwise_ruzicka_matrix()
+        elif is_fp:
+            D = pairwise_distances(np.asarray(X_p, dtype=bool), metric="jaccard")
+        else:
+            D = pairwise_distances(X_p)
+        iu, ju = np.triu_indices(n, k=1)
+        sims = _to_sim(D[iu, ju])
+    else:
+        # Large N: combine top-k local neighbors with a random 450-row pairwise sample for distant bins
+        k_var = min(50, n)
+        dists, idxs = prox.nn.kneighbors(X_p, n_neighbors=k_var)
+        row_ids = np.repeat(np.arange(n), k_var)
+        col_ids = idxs.ravel()
+        d_local = dists.ravel()
+        keep = row_ids != col_ids
+        a = np.minimum(row_ids[keep], col_ids[keep])
+        b = np.maximum(row_ids[keep], col_ids[keep])
+        s_loc = _to_sim(d_local[keep])
+
+        rng = np.random.default_rng(seed)
+        sub = np.sort(rng.choice(n, size=min(n, 450), replace=False))
+        X_sub = X_p[sub]
+        if is_fp and hasattr(prox.nn, "pairwise_ruzicka_matrix"):
+            D_sub = prox.nn.pairwise_ruzicka_matrix(X_sub)
+            D_sub = D_sub[:, sub]
+        elif is_fp:
+            D_sub = pairwise_distances(np.asarray(X_sub, dtype=bool), metric="jaccard")
+        else:
+            D_sub = pairwise_distances(X_sub)
+        si, sj = np.triu_indices(len(sub), k=1)
+        a_all = np.concatenate([a, sub[si]])
+        b_all = np.concatenate([b, sub[sj]])
+        s_all = np.concatenate([s_loc, _to_sim(D_sub[si, sj])])
+        # Deduplicate unordered pairs (a < b)
+        pair_code = a_all.astype(np.int64) * n + b_all.astype(np.int64)
+        _, uniq_idx = np.unique(pair_code, return_index=True)
+        iu, ju, sims = a_all[uniq_idx], b_all[uniq_idx], s_all[uniq_idx]
+
+    if group_keys is not None:
+        distinct = group_keys[iu] != group_keys[ju]
+        iu, ju, sims = iu[distinct], ju[distinct], sims[distinct]
+
+    if len(iu) == 0:
+        return pd.DataFrame(columns=cols)
+
+    dy = y[iu] - y[ju]
+    rows = []
+    for lo, hi, lbl in _VARIOGRAM_BINS:
+        m = (sims >= lo) & (sims < hi)
+        cnt = int(m.sum())
+        if cnt < 5:
+            continue
+        dy_m = dy[m]
+        sd = float(np.sqrt(np.mean(dy_m**2) / 2.0))
+        mad_sd = float(1.4826 * np.median(np.abs(dy_m)) / np.sqrt(2.0))
+        ratio = sd / y_std
+        imp_r2 = float(1.0 - ratio**2) if ratio < 1.0 else float("nan")
+        rows.append(
+            {
+                "bin": lbl,
+                "sim_low": lo,
+                "sim_high": min(hi, 1.0),
+                "sim_mid": float(np.mean(sims[m])),
+                "n_pairs": cnt,
+                "sd": sd,
+                "mad_sd": mad_sd,
+                "implied_r2": imp_r2,
+            }
+        )
+    return pd.DataFrame(rows, columns=cols)
 
 
 def _safe_spearman(a: np.ndarray, b: np.ndarray) -> float:
@@ -775,6 +903,7 @@ def model_readiness(
     df: pd.DataFrame,
     target: str,
     key: Union[str, List[str], None] = None,
+    replicate_key: Union[str, List[str], None] = None,
     features: Optional[List[str]] = None,
     smiles_col: Optional[str] = "smiles",
     log_scale: Optional[bool] = None,
@@ -786,15 +915,18 @@ def model_readiness(
     """Assess whether a DataFrame is ready for regression modeling and triage suspect rows.
 
     Fits a cheap out-of-fold probe suite (XGBoost MSE, XGBoost Huber, Ridge, and Proximity
-    kNN), runs Y-scrambling and a subsampled learning curve, estimates the local neighbor
-    variance ceiling, audits OOF residuals across metadata slices, and classifies high-error
-    rows into ``unit_suspect``, ``label_suspect``, ``noisy_pocket``, ``sparse_ood``, and
-    ``model_miss``.
+    kNN), runs Y-scrambling and a subsampled learning curve, builds an empirical chemical
+    semivariogram, estimates the local neighbor variance ceiling, audits OOF residuals
+    across metadata slices, and classifies high-error rows into ``unit_suspect``,
+    ``label_suspect``, ``noisy_pocket``, ``sparse_ood``, and ``model_miss``.
 
     Args:
         df (pd.DataFrame): Input DataFrame (from a DataSource, FeatureSet, or table).
         target (str): Regression target column.
         key (Union[str, List[str], None]): Column(s) identifying each row. Defaults to the index.
+        replicate_key (Union[str, List[str], None]): Column(s) identifying the repeated entity
+            (e.g. compound ID on an arm-level table). When keys repeat, CV uses ``GroupKFold``
+            and kNN/semivariogram exclude same-key replicates so compounds do not leak across folds.
         features (Optional[List[str]]): Numeric feature columns. If omitted and ``smiles_col``
             is present, Morgan count fingerprints plus 7 fast RDKit physchem descriptors are
             computed on the fly. If neither ``features`` nor ``smiles_col`` is available,
@@ -913,6 +1045,18 @@ def model_readiness(
     if n < MIN_READINESS_ROWS:
         raise ValueError(f"model_readiness requires at least {MIN_READINESS_ROWS} valid rows (got {n})")
 
+    # Resolve replicate grouping: when keys repeat, use GroupKFold and exclude same-key copies from kNN/variogram
+    rep_cols = [replicate_key] if isinstance(replicate_key, str) else list(replicate_key or [])
+    rep_cols = [c for c in rep_cols if c in work.columns]
+    grp_cols = rep_cols or key_cols
+    if len(grp_cols) == 1:
+        gkeys = work[grp_cols[0]].astype(str).to_numpy()
+    else:
+        gkeys = work[grp_cols].astype(str).agg("|".join, axis=1).to_numpy()
+    has_repeats = bool(pd.Series(gkeys).duplicated().any() and len(np.unique(gkeys)) >= 2)
+    group_keys = gkeys if has_repeats else None
+    grouped_by = grp_cols if has_repeats else None
+
     # Decide active scale (linear vs log10) and always check alternate scale when strictly positive
     all_positive = bool((y_raw > 0).all())
     oof_lin_xgb: Optional[np.ndarray] = None
@@ -922,8 +1066,8 @@ def model_readiness(
 
     if all_positive:
         y_log = np.log10(y_raw)
-        oof_lin_xgb = _cv_xgb(X, y_raw, "reg:squarederror", n_splits=n_splits, seed=random_state)
-        oof_log_xgb = _cv_xgb(X, y_log, "reg:squarederror", n_splits=n_splits, seed=random_state)
+        oof_lin_xgb = _cv_xgb(X, y_raw, "reg:squarederror", n_splits=n_splits, seed=random_state, groups=group_keys)
+        oof_log_xgb = _cv_xgb(X, y_log, "reg:squarederror", n_splits=n_splits, seed=random_state, groups=group_keys)
         lin_r2 = float(r2_score(y_raw, oof_lin_xgb)) if np.std(y_raw) > 0 else float("nan")
         log_r2 = float(r2_score(y_log, oof_log_xgb)) if np.std(y_log) > 0 else float("nan")
         if log_scale is None:
@@ -934,7 +1078,7 @@ def model_readiness(
             use_log = bool(log_scale)
     else:
         use_log = False
-        oof_lin_xgb = _cv_xgb(X, y_raw, "reg:squarederror", n_splits=n_splits, seed=random_state)
+        oof_lin_xgb = _cv_xgb(X, y_raw, "reg:squarederror", n_splits=n_splits, seed=random_state, groups=group_keys)
         lin_r2 = float(r2_score(y_raw, oof_lin_xgb)) if np.std(y_raw) > 0 else float("nan")
 
     y = np.log10(y_raw) if use_log else y_raw
@@ -945,15 +1089,8 @@ def model_readiness(
     alt_scale_r2 = lin_r2 if use_log else log_r2
 
     # Additional cheap base models on active scale
-    oof_huber = _cv_xgb(X, y, "reg:pseudohubererror", n_splits=n_splits, seed=random_state)
-    oof_ridge = _cv_ridge(X, y, n_splits=n_splits, seed=random_state)
-
-    # Group keys for kNN: exclude same-key replicates from neighbor stats when keys repeat
-    if len(key_cols) == 1:
-        gkeys = work[key_cols[0]].astype(str).to_numpy()
-    else:
-        gkeys = work[key_cols].astype(str).agg("|".join, axis=1).to_numpy()
-    group_keys = gkeys if pd.Series(gkeys).duplicated().any() else None
+    oof_huber = _cv_xgb(X, y, "reg:pseudohubererror", n_splits=n_splits, seed=random_state, groups=group_keys)
+    oof_ridge = _cv_ridge(X, y, n_splits=n_splits, seed=random_state, groups=group_keys)
     knn = _knn_loo(prox, y, group_keys=group_keys, k=5)
 
     # Probes summary table
@@ -984,50 +1121,89 @@ def model_readiness(
         for i in range(max(1, n_scrambles)):
             y_shuf = rng.permutation(y)
             oof_s = _cv_xgb(
-                X, y_shuf, n_splits=min(n_splits, 5), n_estimators=80, max_depth=4, seed=random_state + 100 + i
+                X,
+                y_shuf,
+                n_splits=min(n_splits, 5),
+                n_estimators=80,
+                max_depth=4,
+                seed=random_state + 100 + i,
+                groups=group_keys,
             )
             scram_r2s.append(float(r2_score(y_shuf, oof_s)))
     y_scramble_r2 = float(np.mean(scram_r2s)) if scram_r2s else float("nan")
     y_scramble_max = float(np.max(scram_r2s)) if scram_r2s else float("nan")
 
-    # Repeated 4-point learning curve (25%, 50%, 75%, 100%)
+    # Repeated 4-point learning curve (25%, 50%, 75%, 100%); subsample by group when repeated keys exist
     lc_rows = []
     if y_std > 0:
+        uniq_groups = np.unique(group_keys) if group_keys is not None else None
         for frac in (0.25, 0.50, 0.75):
-            m_sub = max(20, int(round(n * frac)))
-            if m_sub >= n:
-                continue
-            rep_scores = []
-            for rep in range(2):
-                idx_sub = rng.choice(n, size=m_sub, replace=False)
-                if np.std(y[idx_sub]) == 0:
+            if uniq_groups is not None:
+                g_sub = max(10, int(round(len(uniq_groups) * frac)))
+                if g_sub >= len(uniq_groups):
                     continue
-                oof_sub = _cv_xgb(
-                    X[idx_sub],
-                    y[idx_sub],
-                    n_splits=min(n_splits, 5),
-                    n_estimators=100,
-                    max_depth=5,
-                    seed=random_state + 200 + rep,
-                )
-                rep_scores.append(float(r2_score(y[idx_sub], oof_sub)))
-            if rep_scores:
-                lc_rows.append(
-                    {
-                        "fraction": frac,
-                        "n": m_sub,
-                        "r2": float(np.mean(rep_scores)),
-                        "r2_std": float(np.std(rep_scores)),
-                    }
-                )
+                rep_scores, rep_ns = [], []
+                for rep in range(2):
+                    chosen = rng.choice(uniq_groups, size=g_sub, replace=False)
+                    idx_sub = np.where(np.isin(group_keys, chosen))[0]
+                    if len(idx_sub) < 15 or np.std(y[idx_sub]) == 0:
+                        continue
+                    oof_sub = _cv_xgb(
+                        X[idx_sub],
+                        y[idx_sub],
+                        n_splits=min(n_splits, 5),
+                        n_estimators=100,
+                        max_depth=5,
+                        seed=random_state + 200 + rep,
+                        groups=group_keys[idx_sub],
+                    )
+                    rep_scores.append(float(r2_score(y[idx_sub], oof_sub)))
+                    rep_ns.append(len(idx_sub))
+                if rep_scores:
+                    lc_rows.append(
+                        {
+                            "fraction": frac,
+                            "n": int(round(np.mean(rep_ns))),
+                            "r2": float(np.mean(rep_scores)),
+                            "r2_std": float(np.std(rep_scores)),
+                        }
+                    )
+            else:
+                m_sub = max(20, int(round(n * frac)))
+                if m_sub >= n:
+                    continue
+                rep_scores = []
+                for rep in range(2):
+                    idx_sub = rng.choice(n, size=m_sub, replace=False)
+                    if np.std(y[idx_sub]) == 0:
+                        continue
+                    oof_sub = _cv_xgb(
+                        X[idx_sub],
+                        y[idx_sub],
+                        n_splits=min(n_splits, 5),
+                        n_estimators=100,
+                        max_depth=5,
+                        seed=random_state + 200 + rep,
+                    )
+                    rep_scores.append(float(r2_score(y[idx_sub], oof_sub)))
+                if rep_scores:
+                    lc_rows.append(
+                        {
+                            "fraction": frac,
+                            "n": m_sub,
+                            "r2": float(np.mean(rep_scores)),
+                            "r2_std": float(np.std(rep_scores)),
+                        }
+                    )
         lc_rows.append({"fraction": 1.0, "n": n, "r2": xgb_r2, "r2_std": 0.0})
     learning_curve_df = pd.DataFrame(lc_rows, columns=["fraction", "n", "r2", "r2_std"])
 
-    # Landscape stats + by-similarity breakdown
+    # Landscape stats, semivariogram, and by-similarity breakdown
     nn1_spearman = _safe_spearman(y, knn["nn1_target"])
     local_sd = float(np.sqrt(np.mean(knn["nn1_diff"] ** 2) / 2.0))
     med_sim = float(np.median(knn["nn1_sim"]))
     p10_sim = float(np.percentile(knn["nn1_sim"], 10))
+    variogram_df = _compute_variogram(prox, y, y_std, knn["nn1_dist"], group_keys=group_keys, seed=random_state)
 
     sim_rows = []
     for lo, hi, lbl in _SIM_BINS:
@@ -1046,7 +1222,7 @@ def model_readiness(
     by_sim_df = pd.DataFrame(sim_rows, columns=["bin", "n", "xgb_r2", "xgb_spearman", "nn1_spearman", "local_sd"])
 
     # Metadata residual shift audit (on Huber residuals so outliers don't mask group shifts)
-    exclude_meta = set(key_cols) | {target} | set(num_feats)
+    exclude_meta = set(key_cols) | set(rep_cols) | {target} | set(num_feats)
     if smiles_col:
         exclude_meta.add(smiles_col)
     meta_shifts_df = _metadata_shift_audit(work, y, y - oof_huber, y_std, exclude_meta, metadata_cols=metadata_cols)
@@ -1161,6 +1337,8 @@ def model_readiness(
         metadata_shifts=meta_shifts_df,
         power10_counts=power10_counts,
         rows=rows_df,
+        variogram=variogram_df,
+        grouped_by=grouped_by,
     )
     result.findings = _synthesize_findings(result)
     return result

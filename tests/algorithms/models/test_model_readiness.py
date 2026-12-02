@@ -153,3 +153,41 @@ def test_model_readiness_validation_errors():
     df_big = pd.DataFrame({"id": [f"c{i}" for i in range(40)], "target": np.arange(40.0)})
     with pytest.raises(ValueError, match="features"):
         model_readiness(df_big, target="target", key="id")
+
+
+def test_model_readiness_grouped_cv_and_variogram():
+    """Repeated compounds use GroupKFold (no leakage) and variogram tightens with similarity."""
+    rng = np.random.default_rng(11)
+    n_cmpd = 45
+    x1 = rng.normal(0, 1, n_cmpd)
+    x2 = rng.normal(0, 1, n_cmpd)
+    # Pure random target per compound (no feature signal), repeated 3x per compound:
+    # row-level CV would leak compound identity (R² ~ 0.9), while grouped CV must stay near <= 0.
+    cmpd_y = rng.normal(0, 10, n_cmpd)
+    rows = []
+    for i in range(n_cmpd):
+        for arm in range(3):
+            rows.append(
+                {
+                    "arm_id": f"c{i}_a{arm}",
+                    "compound": f"c{i}",
+                    "x1": x1[i],
+                    "x2": x2[i],
+                    "target": cmpd_y[i] + rng.normal(0, 0.2),
+                }
+            )
+    df_noise = pd.DataFrame(rows)
+    mr_grouped = model_readiness(
+        df_noise, target="target", key="arm_id", replicate_key="compound", features=["x1", "x2"], n_scrambles=2
+    )
+    assert mr_grouped.grouped_by == ["compound"]
+    assert "grouped CV" in mr_grouped.summary_text()
+    assert mr_grouped.xgb_r2 < 0.2  # no compound leakage across folds
+
+    # Smooth signal: variogram SD at highest similarity bin should be clearly lower than at lowest bin
+    df_smooth = _synthetic_tabular(n=120, noise=0.2, seed=9)
+    mr_smooth = model_readiness(df_smooth, target="target", key="id", features=["x1", "x2", "x3"], n_scrambles=2)
+    vg = mr_smooth.variogram
+    assert not vg.empty
+    assert {"bin", "sim_mid", "n_pairs", "sd", "mad_sd", "implied_r2"}.issubset(vg.columns)
+    assert vg.iloc[-1]["sd"] < vg.iloc[0]["sd"]

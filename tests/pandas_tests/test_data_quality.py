@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 # Workbench Imports
-from workbench.utils.pandas_utils import data_quality, noise_floor
+from workbench.utils.pandas_utils import data_quality, noise_floor, noise_floor_comparison
 
 
 def finding(result, check: str, column: str = None) -> pd.Series:
@@ -330,6 +330,37 @@ def test_missing_severity_follows_modeling_impact():
         assert finding(result, "missing", col)["severity"] == "info", col
     assert "non-modeling" in finding(result, "missing", "salt")["detail"]
     assert "non-modeling" not in finding(result, "missing", "feat_b")["detail"]
+
+
+def test_noise_floor_scattered_and_comparison_and_alt_scale():
+    rng = np.random.default_rng(5)
+    rows = []
+    for i in range(30):
+        base = 10 ** rng.uniform(0.3, 2.0)
+        for dose in (3.0, 10.0, 10.0):
+            rows.append(
+                {
+                    "arm": f"c{i}_{dose}_{rng.integers(1e6)}",
+                    "cpd": f"c{i}",
+                    "dose": dose,
+                    "y": base * rng.lognormal(0, 0.25),
+                }
+            )
+    df = pd.DataFrame(rows)
+
+    nf = noise_floor(df, "y", "cpd", log_scale=False)
+    sc = nf.scattered()
+    assert list(sc.columns[-2:]) == ["ss", "share"]
+    assert sc["share"].sum() == pytest.approx(1.0)
+    assert sc["ss"].is_monotonic_decreasing
+
+    cmp = noise_floor_comparison(df, "y", "cpd", condition_cols=["dose"])
+    assert set(cmp["scale"]) == {"linear", "log10"}
+    assert set(cmp["keyed_on"]) == {"cpd", "cpd + dose"}
+
+    dq = data_quality(df, key="arm", target="y", replicate_key="cpd", log_scale=False, readiness=False)
+    assert dq.noise is not None and dq.noise.alt is not None
+    assert dq.noise.log is False and dq.noise.alt.log is True
 
 
 if __name__ == "__main__":
