@@ -37,14 +37,15 @@
 
 ---
 
-### 3. Model Performance (`sections.performance`, `model_performance_report`)
+### 3. Model Performance (`sections.performance`, `model_performance_report`, `residual_analysis`)
 
-- **Analysis module**: `workbench.utils.metrics_utils.performance_breakout`
+- **Analysis modules**: `workbench.utils.metrics_utils.performance_breakout`, `workbench.algorithms.models.residual_analysis.residual_analysis`
 - **Report helpers**: `workbench.reports.sections.performance`, `workbench.reports.model_performance.model_performance_report`
 - **What it checks & renders**:
   - **Metric KPI tiles**: $R^2$, RMSE, MAE, Spearman $\rho$, and scored row count; when `log=True` (positive quantities like PK parameters), computes log10 metrics plus GMFE, AFE, and share within 2x, 3x, and 10x.
-  - **Diagnostic charts**: predicted vs. measured scatter, error/residual distribution histogram, and optional group breakout bar chart (`by="project"`).
+  - **Diagnostic charts**: error-colored predicted vs. measured scatter (with $\pm 1$/$\pm 2$ RMSE or fold bands, dashed OLS trendline, and stats inset), tail-colored error/residual histogram, and optional group breakout bar chart (`by="project"`).
   - **Worst-miss triage**: full predictions sorted by largest absolute error (or log10 fold miss), with backing `DFStore` frames (`<name>_rows`, `<name>_breakout`).
+  - **High-Residual & Neighborhood (HTG) Analysis** *(runs automatically when `smiles` or `features` are present)*: uses `FingerprintProximity` / `FeatureSpaceProximity` to diagnose *why* high-residual compounds ($|z| \ge 2$) miss — classifying **HTG cliffs** (High Target Gradients / activity cliffs), **Duplicate conflicts**, **Neighborhood outliers**, **Isolated / OOD compounds**, and **Smooth-neighborhood model errors** — rendered with a hero color-coded triage scatter + category cards, **Error vs. 1-NN Similarity** and **Error vs. Local Target Jump (HTG)** diagnostic plots, confidence calibration stats (when `confidence` is present), and per-category tables backed by `<name>_high_residuals` and `<name>_neighborhood` frames in `DFStore`.
 
 ---
 

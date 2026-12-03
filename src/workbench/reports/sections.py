@@ -22,6 +22,7 @@ from workbench.utils.plots import report as pages
 
 if TYPE_CHECKING:
     from workbench.algorithms.models.model_readiness import ModelReadiness
+    from workbench.algorithms.models.residual_analysis import ResidualAnalysis
     from workbench.utils.data_quality.bateman import BatemanQuality
 
 # Table sampling rule: show every row when a table holds at most SHOW_ALL_MAX rows;
@@ -117,6 +118,271 @@ def _sample_warning_rows(behind: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(picked)
 
 
+# High-residual neighborhood/HTG category styling matching `residual_triage_scatter`:
+# (category, label, accent_color, tint_fill, border_color, key_blurb, section_blurb)
+RESIDUAL_META = [
+    (
+        "htg_cliff",
+        "HTG cliff",
+        pages.ACCENTS[3],
+        "#FDF2F4",
+        "#F3C6CF",
+        "Close neighbor with a steep target jump (activity cliff)",
+        "High residual on a compound whose close structural neighbor carries a sharply different target "
+        "(High Target Gradient / activity cliff) — small structural changes drive large target shifts.",
+    ),
+    (
+        "duplicate_conflict",
+        "Duplicate",
+        pages.ACCENTS[2],
+        "#FEF7EC",
+        "#F4D5A6",
+        "Coincident structure/features with conflicting targets",
+        "High residual where an identical fingerprint/feature vector carries a conflicting measured value — "
+        "irreducible label contradiction (check replicates, stereochemistry, or assay conditions).",
+    ),
+    (
+        "neighbor_outlier",
+        "Nbr outlier",
+        pages.ACCENTS[4],
+        "#F5F2FD",
+        "#D7C8F6",
+        "Measured value disagrees with a tight neighbor pocket",
+        "High residual where close neighbors agree tightly and the model's prediction tracks the neighbors — "
+        "strong candidate for a measurement, unit, or curation error on this compound.",
+    ),
+    (
+        "isolated_ood",
+        "Isolated OOD",
+        pages.ACCENTS[0],
+        "#EFF8F7",
+        "#BBE2DD",
+        "Low similarity to nearest neighbor (sparse domain)",
+        "High residual on an isolated compound with weak nearest-neighbor support — "
+        "extrapolation outside the model's training domain rather than a local data defect.",
+    ),
+    (
+        "model_error",
+        "Model error",
+        "#475569",
+        "#F6F7F9",
+        "#DCE1E7",
+        "Smooth, well-supported neighborhood (modeling headroom)",
+        "High residual inside a dense, smooth neighborhood where neither HTG cliffs, duplicates, nor OOD "
+        "explain the miss — genuine headroom for richer features or model capacity.",
+    ),
+]
+
+
+def _high_residual_analysis(
+    flow: Paginator,
+    analysis: "ResidualAnalysis",
+    high_frame: str,
+    unit: Optional[str] = None,
+) -> None:
+    """High-residual & neighborhood (HTG) subsection inside Model Performance."""
+    s = analysis.summary
+    counts = s.get("counts", {})
+    n_high = int(s.get("n_high", 0))
+    n_rows = int(s.get("n_rows", 0))
+    pct_high = float(s.get("pct_high", 0.0))
+
+    flow.heading("High-residual & neighborhood analysis", keep=0.56)
+
+    tiles = [
+        ("High residuals", f"{n_high:,} ({pct_high:.1f}%)"),
+        ("HTG cliffs", f"{counts.get('htg_cliff', 0):,}"),
+        ("Duplicates", f"{counts.get('duplicate_conflict', 0):,}"),
+        ("Isolated OOD", f"{counts.get('isolated_ood', 0):,}"),
+    ]
+    htg_ratio = s.get("htg_enrichment")
+    if htg_ratio is not None and np.isfinite(htg_ratio):
+        tiles.append(("HTG jump ratio", f"{htg_ratio:.1f}x"))
+    conf_hi, conf_ok = s.get("median_conf_high"), s.get("median_conf_ok")
+    if conf_hi is not None and conf_ok is not None and np.isfinite(conf_hi) and np.isfinite(conf_ok):
+        tiles.append(("Conf (miss/ok)", f"{conf_hi:.2f} / {conf_ok:.2f}"))
+    flow.tiles(tiles)
+
+    flow.para(f"{analysis.verdict}. {analysis.summary_text()}", size=8.4)
+    flow.para(
+        f"Neighborhood space: {analysis.space_label}. High residuals are rows with |z| >= {s.get('high_z', 2.0):.1f}; "
+        "HTG (High Target Gradient) measures the normalized target jump to the nearest distinct neighbor.",
+        size=7.4,
+        color=pages.MUTED,
+    )
+
+    # Hero color-coded high-residual scatter + 4-card category key beside it
+    above, hero_h, below_pad = 0.022, 0.315, 0.042
+
+    def draw_hero_residuals(fig, y):
+        top = y - above
+        bot = top - hero_h
+        ax = fig.add_axes([0.13, bot, 0.515, hero_h])
+        charts.residual_triage_scatter(analysis, title="High-residual root-cause triage", unit=unit, ax=ax)
+
+        kx0, kx1 = 0.675, pages.R
+        key_cats = RESIDUAL_META[:4]
+        card_gap = 0.011
+        card_h = (hero_h - card_gap * (len(key_cats) - 1)) / len(key_cats)
+        for idx, (cat_key, label, accent, tint, border, blurb, _) in enumerate(key_cats):
+            cnt = int(counts.get(cat_key, 0))
+            cy1 = top - idx * (card_h + card_gap)
+            cy0 = cy1 - card_h
+            active = cnt > 0
+            pages.panel(
+                fig,
+                kx0,
+                cy0,
+                kx1,
+                cy1,
+                fill=tint if active else pages.PANEL,
+                edge=border if active else pages.RULE,
+            )
+            fig.add_artist(
+                Line2D(
+                    [kx0 + 0.0045, kx0 + 0.0045],
+                    [cy0 + 0.006, cy1 - 0.006],
+                    color=accent if active else pages.MUTED,
+                    lw=3.0,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            pages.badge(fig, kx0 + 0.014, cy1 - 0.009, label, accent if active else pages.MUTED)
+            fig.text(
+                kx1 - 0.012,
+                cy1 - 0.0166,
+                f"{cnt:,}",
+                fontsize=11.5,
+                color=accent if active else pages.MUTED,
+                ha="right",
+                va="center",
+            ).set(fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT)
+            pages.para(
+                fig,
+                cy1 - 0.032,
+                blurb,
+                size=7.3,
+                width=31,
+                lead=0.0135,
+                color=pages.BODY if active else pages.MUTED,
+                x=kx0 + 0.014,
+                gap=0.0,
+            )
+        return bot - below_pad
+
+    flow.block(above + hero_h + below_pad, draw_hero_residuals)
+
+    # Side-by-side neighborhood diagnostics: Error vs 1-NN Similarity + Error vs Local Target Jump (HTG)
+    sim_hi, sim_ok = s.get("median_sim_high"), s.get("median_sim_ok")
+    if (
+        sim_hi is not None
+        and sim_ok is not None
+        and np.isfinite(sim_hi)
+        and np.isfinite(sim_ok)
+        and sim_hi < sim_ok - 0.05
+    ):
+        sim_title = f"Errors rise in sparser space (1-NN {sim_hi:.2f} vs {sim_ok:.2f})"
+    else:
+        sim_title = "Error vs nearest-neighbor similarity"
+
+    if htg_ratio is not None and np.isfinite(htg_ratio) and htg_ratio >= 1.3:
+        htg_title = f"Misses cluster on {htg_ratio:.1f}x steeper target jumps"
+    else:
+        htg_title = "Error vs nearest-neighbor target jump (HTG)"
+
+    flow.charts(
+        0.23,
+        Panel(0.10, 0.37, lambda ax: charts.error_vs_similarity(analysis, title=sim_title, ax=ax)),
+        Panel(0.56, 0.37, lambda ax: charts.error_vs_htg(analysis, title=htg_title, ax=ax)),
+        above=0.04,
+        below=0.055,
+    )
+
+    # Color-coded breakdown tables for each non-empty high-residual category
+    if analysis.high_residuals.empty:
+        flow.para("No high-residual compounds were flagged beyond the residual threshold.", size=8.6, color=pages.MUTED)
+        return
+
+    err_col = s.get("err_col", "error")
+    tcols = list(analysis.key_cols) + [
+        analysis.target,
+        analysis.prediction,
+        err_col,
+        "nn_sim",
+        "nn_target",
+        "htg_score",
+    ]
+    if "confidence" in analysis.high_residuals.columns:
+        tcols.append("confidence")
+
+    for cat_key, label, accent, tint, border, _, desc in RESIDUAL_META:
+        cat_df = analysis.high_residuals[analysis.high_residuals["category"] == cat_key]
+        if cat_df.empty:
+            continue
+        shown_rows = _rows(cat_df, tcols, width=20)
+        desc_lines = textwrap.wrap(desc, 108)
+        banner_h = 0.033 + len(desc_lines) * 0.0145 + 0.007
+        needed = banner_h + 0.008 + TABLE_HEAD + min(len(shown_rows), 3) * TABLE_ROW
+        if not flow._fits(needed):
+            flow.turn()
+
+        pct = 100.0 * len(cat_df) / max(n_rows, 1)
+        count_str = f"{len(cat_df):,} {'row' if len(cat_df) == 1 else 'rows'} ({pct:.1f}%)"
+
+        def draw_banner(
+            fig,
+            y,
+            _h=banner_h,
+            _tint=tint,
+            _border=border,
+            _accent=accent,
+            _label=label,
+            _count=count_str,
+            _lines=desc_lines,
+        ):
+            pages.panel(fig, pages.L, y - _h, pages.R, y, fill=_tint, edge=_border)
+            fig.add_artist(
+                Line2D(
+                    [pages.L + 0.0045, pages.L + 0.0045],
+                    [y - _h + 0.006, y - 0.006],
+                    color=_accent,
+                    lw=3.4,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            tx = pages.L + 0.018
+            right = pages.badge(fig, tx, y - 0.009, _label, _accent)
+            fig.text(right + 0.012, y - 0.0166, _count, fontsize=8.8, color=pages.INK, va="center").set(
+                fontname=pages.HEADING_FONT, fontweight=pages.HEADING_WEIGHT
+            )
+            pages.para(
+                fig,
+                y - 0.032,
+                "\n".join(_lines),
+                size=8.3,
+                width=112,
+                lead=0.0145,
+                color=pages.BODY,
+                x=tx,
+                gap=0.0,
+            )
+            return y - _h - 0.008
+
+        flow.block(banner_h + 0.008, draw_banner)
+        flow.table(tcols, shown_rows)
+        if len(cat_df) > SHOW_ALL_MAX:
+            loc = flow.report.location(high_frame)
+            note = f"Showing the first {len(shown_rows):,} of {len(cat_df):,} {label.lower()} rows."
+            if loc:
+                note += f" Full high-residual table: DFStore {loc}"
+            flow.para(note, size=8.0, color=pages.MUTED)
+        flow.gap(0.010)
+
+    flow.where(high_frame, len(analysis.high_residuals))
+
+
 def performance(
     df: pd.DataFrame,
     target: str,
@@ -127,8 +393,11 @@ def performance(
     unit: Optional[str] = None,
     name: str = "performance",
     about: Optional[str] = None,
+    smiles_col: Optional[str] = "smiles",
+    features: Optional[List[str]] = None,
+    residual_diagnostics: bool = True,
 ) -> Section:
-    """Model performance: metrics and charts, then where the model misses.
+    """Model performance: metrics and charts, where the model misses, and high-residual HTG analysis.
 
     Args:
         df (pd.DataFrame): Predictions, with the target and prediction columns.
@@ -143,10 +412,16 @@ def performance(
         name (str): Prefix for this section's frames. Defaults to "performance".
         about (Optional[str]): The model or endpoint scored, by the name the report uses for it.
             The report's notes on it are shown at the top of the page.
+        smiles_col (Optional[str]): SMILES column used for neighborhood & HTG high-residual
+            diagnostics when present in ``df``. Defaults to ``"smiles"``.
+        features (Optional[List[str]]): Numeric feature columns used for feature-space
+            neighborhood diagnostics when SMILES is absent.
+        residual_diagnostics (bool): Run neighborhood & HTG high-residual analysis when SMILES
+            or ``features`` are available. Defaults to True.
 
     Returns:
-        Section: Two pages, and the frames `<name>_rows` (every row with its error, worst
-            first) and `<name>_breakout` (the metrics table).
+        Section: Pages, summary card, and frames `<name>_rows`, `<name>_breakout`, plus
+            `<name>_high_residuals` and `<name>_neighborhood` when residual diagnostics run.
     """
     key_cols = [key] if isinstance(key, str) else list(key or [])
     breakout = performance_breakout(df, target, by=by, prediction_col=prediction, log=log)
@@ -166,6 +441,22 @@ def performance(
         error = "error"
     detail = detail.sort_values(error, key=abs, ascending=False, na_position="last", kind="stable")
     rows_frame, breakout_frame = f"{name}_rows", f"{name}_breakout"
+    high_frame, neighborhood_frame = f"{name}_high_residuals", f"{name}_neighborhood"
+
+    # Run neighborhood / HTG high-residual analysis when SMILES or features are available
+    res_analysis = None
+    if residual_diagnostics:
+        from workbench.algorithms.models.residual_analysis import residual_analysis
+
+        res_analysis = residual_analysis(
+            df,
+            target,
+            prediction=prediction,
+            key=key,
+            smiles_col=smiles_col,
+            features=features,
+            log=log,
+        )
 
     about = [about] if about else []
 
@@ -180,7 +471,9 @@ def performance(
         flow.tiles(stats)
         flow.para(LOG_METRIC_NOTES if log else METRIC_NOTES, size=8.6)
 
-        scatter_title = f"{overall['within_2x']:.0%} of predictions within 2x" if log else f"R2 {overall['r2']:.2f}"
+        scatter_title = (
+            f"Predicted vs measured ({overall['within_2x']:.0%} within 2x)" if log else "Predicted vs measured"
+        )
         groups = df[by] if by else None
         median = detail[error].median()
         flow.charts(
@@ -227,6 +520,9 @@ def performance(
         flow.label("Largest errors")
         columns = list(detail.columns)
         flow.table(columns, _rows(detail, columns), frame=rows_frame, count=len(detail))
+
+        if res_analysis is not None:
+            _high_residual_analysis(flow, res_analysis, high_frame, unit=unit)
         return flow.figs
 
     if log:
@@ -243,10 +539,15 @@ def performance(
         "Model performance",
         headline,
         stats,
-        lambda ax: charts.pred_vs_actual(df[target], df[prediction], groups=df[by] if by else None, log=log, ax=ax),
+        lambda ax: charts.pred_vs_actual(
+            df[target], df[prediction], groups=df[by] if by else None, log=log, show_details=False, ax=ax
+        ),
         hero=(f"{overall['within_2x']:.0%}", "within 2x") if log else (f"{overall['r2']:.2f}", "R2"),
     )
     frames = {rows_frame: detail, breakout_frame: breakout}
+    if res_analysis is not None:
+        frames[high_frame] = res_analysis.high_residuals
+        frames[neighborhood_frame] = res_analysis.rows
     return Section(pages=[build], frames=frames, summary=card, about=about)
 
 

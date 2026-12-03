@@ -541,7 +541,26 @@ def _build_model_performance_auto_report(model, generated: datetime) -> Optional
         return None
 
     key_col = _infer_key_col(pred_df)
-    perf_section = sections.performance(pred_df, target, prediction=pred_col, key=key_col, about=model.name)
+    smiles_col = _infer_smiles_col(pred_df)
+    features = None
+    if smiles_col is None and hasattr(model, "features"):
+        try:
+            raw_feats = model.features() or []
+            present = [f for f in raw_feats if f in pred_df.columns and pd.api.types.is_numeric_dtype(pred_df[f])]
+            if len(present) >= 2:
+                features = present
+        except Exception as e:
+            log.debug(f"Could not inspect features for Model '{model.name}': {e}")
+
+    perf_section = sections.performance(
+        pred_df,
+        target,
+        prediction=pred_col,
+        key=key_col,
+        smiles_col=smiles_col,
+        features=features,
+        about=model.name,
+    )
     filters = [
         f"Model: {model.name} ({model_type_val or 'regressor'})",
         f"Target: {target} | Run: {run_name} ({len(pred_df):,} rows)",
