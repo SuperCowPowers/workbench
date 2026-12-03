@@ -356,24 +356,28 @@
 
     const nodeEls = new Map();
     nodes.forEach((n) => {
-      const el = document.createElement("div");
-      el.className = "mlp-node n-" + n.type;
+      // Drill-down: linkable nodes are real <a> hyperlinks to /<route>?name=<name> (new tab).
+      const route = ARTIFACT_ROUTE[n.type];
+      const el = document.createElement(route ? "a" : "div");
+      el.className = "mlp-node n-" + n.type + (route ? " mlp-node-link" : "");
       el.style.left = pos[n.id].x + "px";
       el.style.top = pos[n.id].y + "px";
       el.style.width = pos[n.id].w + "px";
       el.style.setProperty("--nc", `var(--mlp-t-${n.type})`);
       el.addEventListener("mouseenter", () => setHover(n.id, true));
       el.addEventListener("mouseleave", () => setHover(n.id, false));
-      // Drill-down: click opens the artifact's dashboard page in a new tab.
-      const route = ARTIFACT_ROUTE[n.type];
+      const nameEl = document.createElement("div");
+      nameEl.className = "n-name";
+      nameEl.textContent = n.name;
       if (route) {
-        el.classList.add("mlp-node-link");
-        el.innerHTML = `<div class="n-name" title="${n.id} — open in new tab">${n.name}</div>`;
-        el.addEventListener("click", () =>
-          window.open(`/${route}?name=${encodeURIComponent(n.name)}`, "_blank", "noopener"));
+        el.href = `/${route}?name=${encodeURIComponent(n.name)}`;
+        el.target = "_blank";
+        el.rel = "noopener";
+        el.title = `${n.id} — open in new tab`;
       } else {
-        el.innerHTML = `<div class="n-name" title="${n.id}">${n.name}</div>`;
+        el.title = n.id;
       }
+      el.appendChild(nameEl);
       nodeEls.set(n.id, el);
       dag.appendChild(el);
     });

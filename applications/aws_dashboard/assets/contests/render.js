@@ -78,6 +78,17 @@
   }
 
   // ---------- formatting ----------
+  const escHtml = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+
+  // Hyperlink to an artifact's dashboard details page: /<route>?name=<name> (new tab).
+  const artifactLink = (route, name) =>
+    `<a class="ct-artifact-link" href="/${route}?name=${encodeURIComponent(name)}" target="_blank" rel="noopener" title="${escHtml(name)} — open in new tab">${escHtml(name)}</a>`;
+
   // Floats show 2 significant digits; integers (e.g. support counts) stay exact
   const fmt = (v) => {
     if (v == null || Number.isNaN(v)) return "—";
@@ -157,9 +168,10 @@
           .join("");
         const marker = rankMarker(r.role, r.role === "champion" ? 0 : challengerIdx++);
         const fw = frameworkOf(r);
+        const modelCell = r.model ? artifactLink("models", r.model) : "";
         return `<tr class="${r.role === "champion" ? "ct-champ-row" : ""}">
           <td class="ct-rank">${marker}</td>
-          <td class="ct-ta-l ct-model${nameClass(r)}">${r.model}</td>
+          <td class="ct-ta-l ct-model${nameClass(r)}">${modelCell}</td>
           <td class="ct-ta-l ct-type"><span class="ct-dot" style="background:var(--ct-f-${fw})"></span>${FRAMEWORK_LABEL[fw]}</td>${cells}
           <td class="ct-created">${r.created}</td></tr>`;
       })
@@ -168,13 +180,14 @@
   }
 
   // ---------- cards ----------
-  function makeCard(c) {
+  function makeCard(c, linkArtifacts = true) {
     const card = document.createElement("div");
     card.className = "ct-card" + (c.contested ? " contested" : "");
+    const title = linkArtifacts && c.endpoint ? artifactLink("endpoints", c.endpoint) : escHtml(c.endpoint);
     card.innerHTML = `
       <div class="ct-card-head">
         <div class="ct-card-top">
-          <div class="ct-card-title">${c.endpoint}</div>
+          <div class="ct-card-title">${title}</div>
           <div class="ct-badges">
             ${c.recentChange ? '<span class="ct-badge ct-badge-recent">recent change</span>' : ""}
             ${c.contested ? '<span class="ct-badge">contested</span>' : ""}
@@ -190,6 +203,8 @@
         <span class="ct-card-open">Expand →</span>
       </div>`;
     card.onclick = (e) => {
+      // Clicking an artifact hyperlink opens it in a new tab without toggling the card
+      if (e.target.closest("a")) return;
       // Clicks inside the expanded table shouldn't collapse (text selection, reading)
       if (card.classList.contains("expanded") && e.target.closest(".ct-detail")) return;
       const open = card.classList.toggle("expanded");
@@ -326,7 +341,7 @@
     const grid = document.createElement("div");
     grid.className = "ct-card-grid ct-preview-grid";
     picks.forEach((c) => {
-      const card = makeCard(c);
+      const card = makeCard(c, false);
       card.onclick = () => window.location.assign("/contests");
       grid.appendChild(card);
     });

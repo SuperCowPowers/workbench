@@ -169,6 +169,9 @@
 .mlp-root .mlp-node:hover { transform: translateY(-1px) scale(1.02); box-shadow: 0 5px 16px rgba(0,0,0,.4); z-index: 5; }
 .mlp-root .mlp-node .n-name { color: var(--mlp-text); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* Drill-down: linkable artifact nodes signal clickability + underline the name on hover */
+.mlp-root a.mlp-node,
+.mlp-root a.mlp-node:hover,
+.mlp-root a.mlp-node:visited { text-decoration: none; color: inherit; }
 .mlp-root .mlp-node-link { cursor: pointer; }
 .mlp-root .mlp-node-link:hover .n-name { text-decoration: underline; text-decoration-color: var(--nc); text-underline-offset: 2px; }
 /* Type color frames all four sides (thicker left/right bars, lighter top/bottom lines) */

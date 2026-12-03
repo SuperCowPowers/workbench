@@ -195,6 +195,16 @@
 .ct-root .ct-table .ct-created { color: var(--ct-text-faint); white-space: nowrap; }
 .ct-root .ct-table .ct-champ-row { background: var(--ct-panel-2); }
 
+/* Artifact drill-down links (endpoint title + model names in expanded table) */
+.ct-root a.ct-artifact-link,
+.ct-root a.ct-artifact-link:visited { color: inherit; text-decoration: none; }
+.ct-root a.ct-artifact-link:hover {
+  color: var(--ct-accent);
+  text-decoration: underline;
+  text-decoration-color: var(--ct-accent);
+  text-underline-offset: 2px;
+}
+
 /* ---------- footer ---------- */
 .ct-root .ct-card-foot { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: auto; }
 .ct-root .ct-pill {
