@@ -13,6 +13,7 @@ from botocore.exceptions import ClientError
 from workbench.core.artifact import Artifact
 from workbench.core.cloud_platform.aws.aws_account_clamp import AWSAccountClamp
 from workbench.core.df_store_core import DFStoreCore
+from workbench.core.report_store_core import ReportStoreCore
 from workbench.core.parameter_store_core import ParameterStoreCore as ParameterStore
 from workbench.utils.aws_utils import aws_throttle, dict_to_aws_tags
 from sagemaker.core.resources import Tag
@@ -90,9 +91,12 @@ class AWSArtifact(Artifact):
         )
     )
 
-    # Artifact may want to use the Parameter Store or Dataframe Store
+    # Artifact may want to use the Parameter Store, Dataframe Store, or Report Store
     param_store = _LazyClassAttr(lambda: ParameterStore(boto3_session=AWSAccountClamp().boto3_session))
     df_store = _LazyClassAttr(lambda: DFStoreCore(s3_bucket=_bucket(), boto3_session=AWSAccountClamp().boto3_session))
+    report_store = _LazyClassAttr(
+        lambda: ReportStoreCore(s3_bucket=_bucket(), boto3_session=AWSAccountClamp().boto3_session)
+    )
 
     def __init__(self, name: str, **kwargs):
         """Initialize the AWSArtifact Base Class
