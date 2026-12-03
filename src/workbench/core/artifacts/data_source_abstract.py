@@ -293,6 +293,8 @@ class DataSourceAbstract(AWSArtifact):
         self.refresh_meta()
         self.details()
         self.set_status("ready")
+        self.refresh_meta()
+        self.generate_auto_report()
         return True
 
     def recompute_stats(self) -> bool:

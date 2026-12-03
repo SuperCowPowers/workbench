@@ -11,6 +11,7 @@ with an on-disk ``meta.json``.
 from abc import ABC, abstractmethod
 from datetime import datetime
 import logging
+import re
 from typing import Union
 
 
@@ -280,6 +281,68 @@ class Artifact(ABC):
         """
         self.upsert_workbench_meta({"workbench_status": status})
 
+    @staticmethod
+    def _normalize_report_location(location: str) -> str:
+        """Normalize a ReportStore logical location to ``/namespace/name`` (without ``.pdf``)."""
+        if not isinstance(location, str) or not location.strip():
+            raise ValueError("Report location must be a non-empty string.")
+        cleaned = re.sub(r"/+", "/", location.strip()).strip("/")
+        if cleaned.lower().endswith(".pdf"):
+            cleaned = cleaned[:-4].rstrip("/")
+        if not cleaned or ".." in cleaned.split("/"):
+            raise ValueError(f"Invalid report location: {location!r}")
+        return f"/{cleaned}"
+
+    def get_reports(self) -> list[str]:
+        """Get the list of ReportStore locations associated with this artifact.
+
+        Returns:
+            list[str]: ReportStore logical locations (e.g. ``["/auto/models/my_model"]``).
+        """
+        reports = self.workbench_meta().get("workbench_reports")
+        if not reports:
+            return []
+        if isinstance(reports, str):
+            return [reports]
+        return list(reports)
+
+    def set_reports(self, reports: list[str]):
+        """Replace the list of ReportStore locations associated with this artifact.
+
+        Args:
+            reports (list[str]): Logical ReportStore locations (normalized and deduplicated).
+        """
+        normalized: list[str] = []
+        for loc in reports or []:
+            norm = self._normalize_report_location(loc)
+            if norm not in normalized:
+                normalized.append(norm)
+        self.upsert_workbench_meta({"workbench_reports": normalized})
+
+    def add_report(self, location: str):
+        """Associate a ReportStore location with this artifact (deduplicated, preserving order).
+
+        Args:
+            location (str): Logical ReportStore location (e.g. ``"/harmony/cmax/my_report"``).
+        """
+        norm = self._normalize_report_location(location)
+        current = self.get_reports()
+        if norm not in current:
+            current.append(norm)
+            self.upsert_workbench_meta({"workbench_reports": current})
+
+    def remove_report(self, location: str):
+        """Remove a ReportStore location from this artifact's metadata if present.
+
+        Args:
+            location (str): Logical ReportStore location to unlink.
+        """
+        norm = self._normalize_report_location(location)
+        current = self.get_reports()
+        if norm in current:
+            current.remove(norm)
+            self.upsert_workbench_meta({"workbench_reports": current})
+
     def health_check(self, deep: bool = False) -> list[str]:
         """Perform a health check on this artifact
 
@@ -331,6 +394,7 @@ class Artifact(ABC):
             "input",
             "workbench_status",
             "workbench_tags",
+            "workbench_reports",
         ]
         summary_items = [f"  {repr(key)}: {repr(value)}" for key, value in summary_dict.items() if key in display_keys]
         summary_str = f"{self.__class__.__name__}: {self.name}\n" + ",\n".join(summary_items)

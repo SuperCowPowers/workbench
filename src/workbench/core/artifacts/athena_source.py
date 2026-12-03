@@ -553,6 +553,9 @@ class AthenaSource(DataSourceAbstract):
             # Delete any dataframes that were stored in the Dataframe Cache
             cls.log.info("Deleting Dataframe Cache...")
             cls.df_cache.delete_recursive(data_source_name)
+
+            # Delete this DataSource's auto report (if any)
+            cls._delete_auto_report("data_sources", data_source_name)
         except Exception as e:
             cls.log.error(f"Failure when trying to delete {data_source_name}: {e}")
 

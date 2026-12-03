@@ -933,6 +933,7 @@ class ModelCore(AWSArtifact):
         self.health_check(deep=True)
         self.refresh_meta()
         self.details()
+        self.generate_auto_report()
         return True
 
     def model_data_url(self) -> Optional[str]:
@@ -1016,7 +1017,12 @@ class ModelCore(AWSArtifact):
     # Source-bound metadata that must NOT carry to a copy: its endpoints, transient
     # health tags, and its training view (managed_delete uses workbench_training_view,
     # so carrying it would make deleting the copy drop the SOURCE's Athena view).
-    _COPY_META_SKIP = {"workbench_registered_endpoints", "workbench_health_tags", "workbench_training_view"}
+    _COPY_META_SKIP = {
+        "workbench_registered_endpoints",
+        "workbench_health_tags",
+        "workbench_training_view",
+        "workbench_reports",
+    }
 
     def copy(self, dst_name: str, owner: str = None) -> "ModelCore":
         """Copy this model to a new model group (no retraining).
@@ -1159,6 +1165,9 @@ class ModelCore(AWSArtifact):
         # Delete anything we might have stored in the Parameter Store
         cls.log.info("Deleting Parameter Store Entries...")
         cls.param_store.delete_recursive(f"/workbench/models/{model_group_name}")
+
+        # Delete this Model's auto report (if any)
+        cls._delete_auto_report("models", model_group_name)
 
     @classmethod
     def _delete_model_training_artifacts(cls, model_group_name: str):

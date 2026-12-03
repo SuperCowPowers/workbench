@@ -207,6 +207,36 @@ class AWSArtifact(Artifact):
         else:
             self.log.info(f"No Metadata found: {key_to_delete}...")
 
+    def generate_auto_report(self) -> Union[str, None]:
+        """Generate and store this artifact's auto report in ReportStore and link it in metadata.
+
+        Best-effort: logs a warning and returns None on failure so artifact onboarding is never blocked.
+
+        Returns:
+            Union[str, None]: Normalized ReportStore location (e.g. ``"/auto/models/<name>"``), or None.
+        """
+        if self.aws_account_clamp.read_only:
+            self.log.info("Cannot generate auto report with ReadOnly Permissions...")
+            return None
+
+        try:
+            from workbench.reports.auto_report import publish_auto_report
+
+            return publish_auto_report(self, report_store=self.report_store)
+        except Exception as e:
+            self.log.warning(f"Failed to generate auto report for {self.name}: {e}")
+            return None
+
+    @classmethod
+    def _delete_auto_report(cls, artifact_type: str, artifact_name: str):
+        """Best-effort cleanup of this artifact's owned auto report (leaves user reports untouched)."""
+        try:
+            from workbench.reports.auto_report import auto_report_location
+
+            cls.report_store.delete(auto_report_location(artifact_type, artifact_name))
+        except Exception as e:
+            cls.log.warning(f"Failed to delete auto report for {artifact_type}/{artifact_name}: {e}")
+
 
 if __name__ == "__main__":
     """Exercise the Artifact Class"""

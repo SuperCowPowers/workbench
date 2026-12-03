@@ -493,6 +493,9 @@ class FeatureSetCore(AWSArtifact):
         cls.log.info("Deleting Dataframe Cache...")
         cls.df_cache.delete_recursive(feature_set_name)
 
+        # Delete this FeatureSet's auto report (if any)
+        cls._delete_auto_report("feature_sets", feature_set_name)
+
     @classmethod
     @aws_throttle
     def aws_feature_group_delete(cls, feature_set_name):
@@ -666,6 +669,8 @@ class FeatureSetCore(AWSArtifact):
         self.refresh_meta()
         self.details()
         self.set_status("ready")
+        self.refresh_meta()
+        self.generate_auto_report()
         return True
 
     def recompute_stats(self) -> bool:

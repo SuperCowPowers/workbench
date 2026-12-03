@@ -430,6 +430,7 @@ class EndpointCore(AWSArtifact):
         self.health_check(deep=True)
         self.refresh_meta()
         self.details()
+        self.generate_auto_report()
         return True
 
     def test_inference(self, num_rows: int = 100) -> pd.DataFrame:
@@ -1351,6 +1352,9 @@ class EndpointCore(AWSArtifact):
         # Delete any dataframes that were stored in the Dataframe Cache
         cls.log.info("Deleting Dataframe Cache...")
         cls.df_cache.delete_recursive(endpoint_name)
+
+        # Delete this Endpoint's auto report (if any)
+        cls._delete_auto_report("endpoints", endpoint_name)
 
         # Delete the endpoint using V3 SDK
         cls.log.info(f"Deleting Endpoint {endpoint_name}...")
