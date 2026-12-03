@@ -8,7 +8,7 @@ from dash import html, dcc
 
 from workbench.api import DataSource, FeatureSet
 from workbench.web_interface.components.plugin_interface import PluginInterface, PluginPage, PluginInputType
-from workbench.utils.markdown_utils import tags_to_markdown
+from workbench.utils.markdown_utils import reports_to_markdown, tags_to_markdown
 
 log = logging.getLogger("workbench")
 
@@ -61,10 +61,11 @@ class DataDetails(PluginInterface):
             list: A list of the updated property values for the plugin
         """
         log.important(f"Updating Plugin with Artifact: {artifact.name} and kwargs: {kwargs}")
+        reports = artifact.get_reports() if hasattr(artifact, "get_reports") else None
         self.data_source = artifact.data_source if isinstance(artifact, FeatureSet) else artifact
-        return [self.data_source.name, self.data_details_markdown(self.data_source.details())]
+        return [self.data_source.name, self.data_details_markdown(self.data_source.details(), reports=reports)]
 
-    def data_details_markdown(self, data_details: dict) -> str:
+    def data_details_markdown(self, data_details: dict, reports: list[str] | None = None) -> str:
         if not data_details:
             return "No data source details found"
 
@@ -76,6 +77,9 @@ class DataDetails(PluginInterface):
 
         tags = tags_to_markdown(data_details.get("workbench_tags", []))
         column_stats = data_details.get("column_stats", {})
+        report_list = reports if reports is not None else data_details.get("workbench_reports", [])
+        reports_md = reports_to_markdown(report_list)
+        reports_block = f"\n{reports_md}" if reports_md else ""
 
         return (
             f"**Rows:** {data_details.get('num_rows', 'N/A')}  \n"
@@ -83,6 +87,7 @@ class DataDetails(PluginInterface):
             f"**Created/Mod:** {data_details.get('created', 'N/A')} / {data_details.get('modified', 'N/A')}  \n"
             f"{tags}  \n"
             f"**Input:** {data_details.get('input', 'N/A')}  \n"
+            f"{reports_block}"
             f"<br>  \n"
             f"\n#### Numeric Columns\n\n"
             f"{self._build_numeric_details(column_stats)}\n"

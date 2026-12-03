@@ -1,6 +1,8 @@
 """Markdown Utility/helper methods"""
 
+from html import escape
 import math
+from urllib.parse import quote
 
 from workbench.utils.symbols import health_icons
 
@@ -117,6 +119,77 @@ def tags_to_markdown(tags: str) -> str:
             markdown_tag_list.append(tag)
     tag_markdown += ", ".join(markdown_tag_list)
     return tag_markdown
+
+
+def report_display_label(location: str, all_locations: list[str] | None = None) -> str:
+    """Turn a ReportStore logical location into a concise display label.
+
+    ``/auto/<type>/<name>`` becomes ``"Auto Report"``. Custom reports use their
+    basename (e.g. ``"cmax_model"``), or ``"<parent> / <name>"`` when another
+    linked report shares the same basename.
+    """
+    cleaned = "/" + location.strip().strip("/")
+    if cleaned.lower().endswith(".pdf"):
+        cleaned = cleaned[:-4].rstrip("/")
+    if cleaned.startswith("/auto/"):
+        return "Auto Report"
+
+    parts = [p for p in cleaned.split("/") if p]
+    if not parts:
+        return cleaned
+    basename = parts[-1]
+    if all_locations and len(parts) >= 2:
+        same_base = sum(
+            1
+            for loc in all_locations
+            if not loc.strip().startswith("/auto/")
+            and loc.strip().rstrip("/").removesuffix(".pdf").split("/")[-1] == basename
+        )
+        if same_base > 1:
+            return f"{parts[-2]} / {basename}"
+    return basename
+
+
+def reports_to_markdown(reports: list[str] | None, base_url: str = "/report") -> str:
+    """Render a list of ReportStore logical locations as clickable Markdown/HTML links.
+
+    Uses ``target="_blank"`` anchor tags so clicking opens the PDF directly from
+    the Dashboard's Flask ``/report/<location>`` route in a new browser tab
+    without being intercepted by Dash's SPA router.
+
+    Args:
+        reports (list[str] | None): ReportStore logical locations (e.g. ``["/auto/models/m1"]``).
+        base_url (str): Route prefix for serving reports (Defaults to ``"/report"``).
+
+    Returns:
+        str: Markdown string with HTML links, or ``""`` when ``reports`` is empty.
+    """
+    if not reports:
+        return ""
+    if isinstance(reports, str):
+        reports = [reports]
+
+    cleaned_list = []
+    for loc in reports:
+        if not isinstance(loc, str) or not loc.strip():
+            continue
+        norm = "/" + loc.strip().strip("/")
+        if norm.lower().endswith(".pdf"):
+            norm = norm[:-4].rstrip("/")
+        if norm and norm != "/":
+            cleaned_list.append(norm)
+
+    if not cleaned_list:
+        return ""
+
+    prefix = base_url.rstrip("/")
+    lines = ["**Reports:**"]
+    for loc in cleaned_list:
+        label = escape(report_display_label(loc, cleaned_list))
+        href = escape(f"{prefix}/{quote(loc.lstrip('/'), safe='/')}", quote=True)
+        title = escape(loc, quote=True)
+        lines.append(f'* <a href="{href}" target="_blank" rel="noopener noreferrer" title="{title}">{label}</a>')
+    return "\n".join(lines) + "\n\n"
 
 
 def display_names(values, max_chars: int = 100) -> str:

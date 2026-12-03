@@ -12,6 +12,7 @@ from workbench.cached.cached_model import CachedModel
 from workbench.utils.markdown_utils import (
     health_tag_markdown,
     tags_to_markdown,
+    reports_to_markdown,
     dict_to_markdown,
     dict_to_collapsible_html,
     df_to_html_table,
@@ -102,6 +103,11 @@ class ModelSummary(PluginInterface):
 
         # Tags
         markdown += tags_to_markdown(summary.get("workbench_tags", "")) + "  \n"
+
+        # Reports
+        reports_md = reports_to_markdown(summary.get("workbench_reports", []))
+        if reports_md:
+            markdown += f"\n{reports_md}"
 
         # Hyperparameters
         hyperparams = summary.get("hyperparameters")

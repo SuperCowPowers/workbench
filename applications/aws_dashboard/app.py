@@ -10,6 +10,7 @@ from workbench.utils.plugin_manager import PluginManager
 from workbench.utils.theme_manager import ThemeManager
 from workbench.web_interface.components.settings_menu import SettingsMenu
 from workbench.web_interface.themed_dash import ThemedDash
+from workbench.web_interface.utils.report_routes import register_report_routes
 
 # Set up the logging
 import logging
@@ -88,6 +89,10 @@ server = app.server
 @server.route("/health")
 def health_check():
     return "ok", 200
+
+
+# Stream PDF reports inline from ReportStore at /report/<path:location>
+register_report_routes(server)
 
 
 # ASGI wrapper for Uvicorn (only needed in Docker/production)

@@ -7,7 +7,7 @@ from dash import html, dcc
 
 # Workbench Imports
 from workbench.api import Endpoint
-from workbench.utils.markdown_utils import health_tag_markdown
+from workbench.utils.markdown_utils import health_tag_markdown, reports_to_markdown
 from workbench.web_interface.components.plugin_interface import PluginInterface, PluginPage, PluginInputType
 
 # Get the Workbench logger
@@ -41,7 +41,7 @@ class EndpointDetails(PluginInterface):
             id=self.component_id,
             children=[
                 html.H3(id=f"{self.component_id}-header", children="Endpoint: Loading..."),
-                dcc.Markdown(id=f"{self.component_id}-details"),
+                dcc.Markdown(id=f"{self.component_id}-details", dangerously_allow_html=True),
             ],
         )
 
@@ -102,6 +102,11 @@ class EndpointDetails(PluginInterface):
 
             # Add to markdown string
             markdown += f"**{key}:** {value}  \n"
+
+        # Reports
+        reports_md = reports_to_markdown(summary.get("workbench_reports", []))
+        if reports_md:
+            markdown += f"\n{reports_md}"
 
         return markdown
 
