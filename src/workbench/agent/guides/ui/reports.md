@@ -1,6 +1,6 @@
 # Reports
 
-> multi-page PDF reports composed from sections, with the rows behind every count in the DFStore
+> build multi-page PDF reports, publish custom reports to ReportStore, and attach/link reports to any artifact (DataSource, FeatureSet, Model, Endpoint)
 
 A **report** is a document someone forwards to a colleague who was not in the room; `plotting`
 covers one figure answering one question on screen. Build one when the user asks for a report,
@@ -21,22 +21,63 @@ print(out_pdf, "| exists already?", os.path.exists(out_pdf))
 `report.save` refuses to replace a file without `overwrite=True`. On success, give the user the
 full path and size. Save the script that built the report next to it, under the same name.
 
-## ReportStore, Artifact Links, and Auto Reports
+## Publishing a Custom Report to an Artifact
 
-Reports are also a first-class stored artifact in Workbench via `ReportStore` (mirroring `DFStore`,
-rooted under `s3://<WORKBENCH_BUCKET>/reports/`):
+When a user asks to **publish** or **attach** a custom report to an artifact (e.g. *"publish report xyz to model abc"*), follow a simple **two-step process**:
+
+1. **Step 1 — Make sure the report is in `ReportStore`**
+   - Check `store.list()` first in case the report is already uploaded.
+   - Otherwise find the source: check the user's REPL namespace for a `Report` object, or search `BOSCO_REPORT_DIR` recursively (`Path(report_dir).rglob("*.pdf")`), since report repos organize reports in per-topic subdirectories (e.g. `percent_f_model/percent_f_mouse_model.pdf`).
+   - Pick a clean logical path mirroring the repo folder (e.g. `/custom/percent_f_model/percent_f_mouse_model` or `/<folder>/<stem>` — never overwrite `/auto/...`). Check `store.check(loc)` first; if it already exists, confirm before overwriting (per Safety).
+   - Upload with `loc = store.upsert(loc, source)` (accepts a `Report`, local `.pdf` path, or `bytes`).
+2. **Step 2 — Associate the link with the artifact**
+   - Verify the target artifact (`DataSource`, `FeatureSet`, `Model`, or `Endpoint`) exists, then attach via `artifact.add_report(loc)`.
+   - The link appears automatically under **Reports** on that artifact's Dashboard details panel (labeled by the basename, e.g. `percent_f_mouse_model`), and the same stored report can be linked to multiple artifacts without re-uploading.
 
 ```python
-from workbench.api import DataSource, Model, ReportStore
+from pathlib import Path
+from workbench.api import DataSource, FeatureSet, Model, Endpoint, ReportStore
+from workbench.utils.config_manager import ConfigManager
+from workbench.utils.dashboard_utils import report_url
 
 store = ReportStore()
-loc = store.upsert("/harmony/cmax/cmax_model", report)   # accepts Report, PDF path, or bytes
-store.list(prefix="/harmony")
-pdf_bytes = store.get(loc)                               # or dest_path="/tmp/cmax_model.pdf"
 
-# Link 0..N reports to any artifact — shown as clickable PDF links in the Dashboard
-Model("cmax-xgb").add_report(loc)
-Model("cmax-xgb").get_reports()
+# Step 1: find the PDF (in ReportStore or recursively under BOSCO_REPORT_DIR) and ensure it is stored
+report_dir = ConfigManager().get_config("BOSCO_REPORT_DIR")
+matches = sorted(Path(report_dir).rglob("*xyz*.pdf")) if report_dir else []
+pdf_path = matches[0]  # confirm with the user if multiple matches
+rel = pdf_path.relative_to(report_dir).with_suffix("")
+loc = f"/custom/{rel.as_posix()}"                                # e.g. /custom/percent_f_model/percent_f_mouse_model
+if not store.check(loc):                                         # if True, confirm before overwriting
+    loc = store.upsert(loc, pdf_path)                            # accepts Report, PDF path, or bytes
+
+# Step 2: associate the ReportStore link with the artifact
+model = Model("abc")
+assert model.exists(), "Check exact artifact name before linking"
+model.add_report(loc)
+
+print("Published:", loc)
+print("Linked reports:", model.get_reports())
+print("Dashboard link:", report_url(loc))                        # None if WORKBENCH_UI_URL is unset
+```
+
+Managing links:
+- **Inspect links**: `artifact.get_reports()`
+- **Unlink from one artifact** (keeps the PDF in `ReportStore`): `artifact.remove_report(loc)`
+- **Delete PDF from `ReportStore`** (confirm first — irreversible): `store.delete(loc)`
+
+## ReportStore and Auto Reports
+
+`ReportStore` mirrors `DFStore` (rooted under `s3://<WORKBENCH_BUCKET>/reports/`):
+
+```python
+from workbench.api import ReportStore
+
+store = ReportStore()
+store.list(prefix="/custom")
+store.summary(prefix="/auto")
+pdf_bytes = store.get(loc)                               # or dest_path="/tmp/cmax_model.pdf"
+url = store.presigned_url(loc, expires_in=3600)          # time-limited S3 share link
 ```
 
 - **Auto Reports** run automatically on `onboard()` (and can be refreshed via
@@ -45,7 +86,8 @@ Model("cmax-xgb").get_reports()
     `/auto/feature_sets/<name>`), pulling up to 100k rows and auto-resolving a regression target
     from `workbench_target` or downstream models to include Model Readiness.
   - `Model` -> **Auto Model Performance** (`/auto/models/<name>`), from `default_inference_run()`
-    -> `"validation"` -> `"training"`.
+    -> `"validation"` -> `"training"`, including High-Residual & Neighborhood (HTG) analysis when
+    SMILES or numeric features are present.
   - `Endpoint` -> no auto report (supports attaching custom reports via `add_report()`).
 - **Page 1 Input provenance (`InputInfo`)**: pass `input_info=InputInfo(...)` to `Report(...)`
   to show an Input summary box on Page 1 with an optional clickable PDF link to the upstream
@@ -72,7 +114,7 @@ report.save(out_pdf)
 | `sections.comparison` | `compare_keyed(left, right, on=...)` | how rows were compared, a Venn of the overlap, what is fine and what needs a look, then the rows to look at |
 | `sections.data_quality` | `data_quality(df, key=...)` | findings worst first beside a box plot per column with outliers, the target's noise floor, model readiness (OOF scatter, learning curve, suspect compounds), then the rows behind each warning |
 | `sections.bateman_quality` | `bateman_quality(df, ...)` | hero Bateman manifold plot (`y = e^-x`), findings table, and color-coded row triage (`unit_mismatch`, `impossible_shape`, `multi_compartment`, `prolonged_abs`, `flip_flop`, `mass_balance_mismatch`) |
-| `sections.performance` | a predictions frame | metric tiles, predicted vs measured, error histogram, breakout by a column, largest errors |
+| `sections.performance` | a predictions frame | metric tiles, residual-colored predicted vs measured (±1/±2 RMSE or fold bands + OLS + stats inset), tail-colored error histogram, breakout by a column, largest errors, and High-Residual & Neighborhood (HTG) triage when SMILES or `features` are present |
 | `sections.archive` | `Archive.read(...)` | where the Archive is, files read and unreadable, the reasons |
 
 - `Report(title, name=None, summary=None, filters=None, notes=None)`. `summary` is the one
@@ -212,7 +254,8 @@ charts at one height, `notes`, `gap`, and `block(height, draw)` for anything els
 fit and save are done by the report.
 
 The section charts work on their own, each taking an optional `ax`:
-`workbench.utils.plots.performance` (`pred_vs_actual`, `residuals`, `breakout_bars`) and
+`workbench.utils.plots.performance` (`pred_vs_actual`, `residuals`, `breakout_bars`,
+`residual_triage_scatter`, `error_vs_similarity`, `error_vs_htg`) and
 `workbench.utils.plots.data` (`overlap_venn`, `one_sided_bars`, `quality_list`, `outlier_box`,
 `replicate_spread`, `replicate_ceiling_curve`, `readiness_oof`, `readiness_learning_curve`,
 `readiness_variogram`, `bateman_manifold`).

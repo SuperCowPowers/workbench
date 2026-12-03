@@ -230,6 +230,7 @@ class WorkbenchShell:
                 "workbench.core.cloud_platform.aws.aws_secrets_manager"
             ).AWSSecretsManager()
             self.commands["df_store"] = importlib.import_module("workbench.api.df_store").DFStore()
+            self.commands["report_store"] = importlib.import_module("workbench.api.report_store").ReportStore()
             self.commands["inf_store"] = importlib.import_module("workbench.api.inference_store").InferenceStore()
             self.commands["graph_store"] = importlib.import_module("workbench.api.graph_store").GraphStore()
         elif self.local_only:
@@ -385,6 +386,7 @@ class WorkbenchShell:
             self.commands["Monitor"] = importlib.import_module("workbench.api.monitor").Monitor
             self.commands["ParameterStore"] = importlib.import_module("workbench.api.parameter_store").ParameterStore
             self.commands["DFStore"] = importlib.import_module("workbench.api.df_store").DFStore
+            self.commands["ReportStore"] = importlib.import_module("workbench.api.report_store").ReportStore
             self.commands["GraphStore"] = importlib.import_module("workbench.api.graph_store").GraphStore
             self.commands["PandasToFeatures"] = importlib.import_module(
                 "workbench.core.transforms.pandas_transforms"
