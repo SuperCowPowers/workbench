@@ -47,7 +47,7 @@ class ModelSummary(PluginInterface):
             id=f"{self.component_id}-summary-section",
             children=[
                 html.H4(id=f"{self.component_id}-header", children="Model: Loading..."),
-                dcc.Markdown(id=f"{self.component_id}-summary", dangerously_allow_html=True),
+                dcc.Markdown(id=f"{self.component_id}-summary", dangerously_allow_html=True, link_target="_blank"),
             ],
         )
         self.properties = [

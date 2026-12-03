@@ -10,7 +10,7 @@ locking you into one path.
 from workbench.api import (
     DataSource, FeatureSet, Model, ModelType, ModelFramework, Endpoint,
     MetaEndpoint, InferenceCache, CachedMeta, ParameterStore, DFStore,
-    InferenceStore, PublicData, Monitor,
+    ReportStore, InferenceStore, PublicData, Monitor,
 )
 ```
 
@@ -41,6 +41,7 @@ all:
 art.exists()
 art.details()
 art.get_tags()
+art.get_reports()      # ReportStore locations linked to this artifact
 art.get_input()        # the artifact upstream of this one
 art.health_check()     # [] means healthy
 art.delete()
@@ -70,6 +71,7 @@ The storage classes share one interface — `get`, `upsert`, `list`, `delete`,
 | Class | Holds |
 |---|---|
 | `DFStore` | DataFrames (S3 parquet) |
+| `ReportStore` | PDF reports (S3, viewable in the Dashboard) |
 | `ParameterStore` | small values / config |
 | `GraphStore` | networkx graphs |
 | `InferenceStore` | inference results, Athena-queryable |

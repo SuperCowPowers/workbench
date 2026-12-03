@@ -21,6 +21,11 @@ nav:
     - Meta Endpoints: models/meta_endpoints.md
     - Target Transforms: models/target_transforms.md
     - Hyperparameter Optimization: models/hpo.md
+  - Reports:
+    - Overview: reports/index.md
+    - Report Store: reports/report_store.md
+    - Auto Reports: reports/auto_reports.md
+    - Report Sections: reports/sections.md
   - API Classes: 
     - OverView: api_classes/overview.md
     - Meta: api_classes/meta.md
@@ -35,6 +40,7 @@ nav:
     - Views: api_classes/views.md
     - Parameter Store: api_classes/parameter_store.md
     - DataFrame Store: api_classes/df_store.md
+    - Report Store: api_classes/report_store.md
     - Graph Store: api_classes/graph_store.md
     - Monitor: api_classes/monitor.md
     - Compound: api_classes/compound.md

@@ -1,16 +1,26 @@
-"""Auto reports: lightweight PDF reports generated automatically when an artifact is onboarded.
+"""Auto reports: automatic PDF reports generated when Workbench artifacts are onboarded.
 
-Starts intentionally simple (artifact identity, timestamps, and metadata) and is
-structured as a ``workbench.reports.Report`` so richer sections (Data Quality,
-Model Readiness, Model Performance) can be plugged in later without changing callers.
+- DataSource & FeatureSet -> ``Auto Data Quality`` (via ``data_quality`` +
+  ``sections.data_quality``, including target health, noise floor, and Model
+  Readiness whenever a target column is specified or resolved from metadata /
+  downstream models)
+- Model -> ``Auto Model Performance`` (via ``sections.performance`` for regressors,
+  metrics + confusion matrix for classifiers)
+- Endpoint -> None (no auto report for now)
 """
 
 from datetime import datetime, timezone
 import logging
-from typing import Any, Optional
+from typing import Optional
 
+import pandas as pd
+
+from workbench.reports import sections
 from workbench.reports.paginator import Paginator
-from workbench.reports.report import Report, Section, Summary
+from workbench.reports.report import InputInfo, Report, Section, Summary
+from workbench.utils.dashboard_utils import report_dashboard_url
+from workbench.utils.metrics_utils import resolve_primary_target
+from workbench.utils.pandas_utils import data_quality
 
 log = logging.getLogger("workbench")
 
@@ -24,33 +34,14 @@ _ARTIFACT_TYPES = (
     ("Model", ("models", "Model")),
 )
 
-# Keys already presented in the Core Details table (or noisy raw blobs better suited for future sections)
-_CORE_KEYS = {
-    "name",
-    "created",
-    "modified",
-    "size",
-    "input",
-    "health_tags",
-    "aws_arn",
-    "path",
-    "workbench_status",
-    "workbench_owner",
-    "workbench_tags",
-    "workbench_health_tags",
-    "workbench_input",
-    "workbench_reports",
-    "workbench_created",
-}
-_SKIP_BLOB_KEYS = {
-    "workbench_details",
-    "workbench_descriptive_stats",
-    "workbench_value_counts",
-    "workbench_column_stats",
-    "descriptive_stats",
-    "value_counts",
-    "column_stats",
-}
+# Common row-identifier columns, in preference order, when an artifact doesn't declare id_column
+_COMMON_KEY_COLS = ("id", "compound_id", "mol_id", "batch")
+
+# SageMaker Feature Store bookkeeping columns to strip before Data Quality analysis
+_AWS_INTERNAL_COLS = {"write_time", "api_invocation_time", "is_deleted", "event_time"}
+
+# Regression ModelType values that work with sections.performance() and model_readiness()
+_REGRESSOR_TYPES = {"regressor", "uq_regressor", "ensemble_regressor"}
 
 
 def artifact_type_info(artifact) -> tuple[str, str]:
@@ -71,195 +62,579 @@ def auto_report_location(artifact_type: str, artifact_name: str) -> str:
     return f"/auto/{artifact_type}/{artifact_name}"
 
 
-def _fmt_datetime(value: Any, date_only: bool = False) -> str:
-    """Format a datetime or ISO string concisely for report tables and tiles."""
+def _fmt_timestamp(value: datetime) -> str:
+    dt = value.astimezone(timezone.utc) if value.tzinfo else value
+    return dt.strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _fmt_date(value) -> Optional[str]:
     if value is None or value == "":
-        return "-"
+        return None
     if isinstance(value, datetime):
         dt = value.astimezone(timezone.utc) if value.tzinfo else value
-        return dt.strftime("%Y-%m-%d") if date_only else dt.strftime("%Y-%m-%d %H:%M UTC")
+        return dt.strftime("%Y-%m-%d")
     text = str(value).strip()
-    return text[:10] if date_only and len(text) >= 10 else text
+    return text[:10] if len(text) >= 10 else text
 
 
-def _fmt_size(size_mb: Any) -> str:
-    """Format artifact size in MB cleanly."""
-    if size_mb is None:
-        return "-"
+def _fmt_size_mb(value) -> Optional[str]:
+    if value is None:
+        return None
     try:
-        val = float(size_mb)
+        val = float(value)
     except (TypeError, ValueError):
-        return str(size_mb)
-    if val == 0:
-        return "0 MB"
-    if val < 0.01:
-        return "<0.01 MB"
-    return f"{val:.2f} MB"
+        return None
+    if val <= 0:
+        return None
+    return "<0.01 MB" if val < 0.01 else f"{val:.2f} MB"
 
 
-def _fmt_meta_value(value: Any, max_len: int = 84) -> str:
-    """Format an arbitrary metadata value into a single compact table cell string."""
-    if value is None or value == "" or value == [] or value == {}:
-        return "-"
-    if isinstance(value, datetime):
-        return _fmt_datetime(value)
-    if isinstance(value, (list, tuple)):
-        items = [str(v) for v in value]
-        if len(items) <= 5:
-            text = ", ".join(items)
-        else:
-            text = f"{len(items)} items: {', '.join(items[:4])}, ..."
-    elif isinstance(value, dict):
-        if len(value) <= 5 and all(not isinstance(v, (dict, list)) for v in value.values()):
-            text = ", ".join(f"{k}={v}" for k, v in value.items())
-        else:
-            text = f"{len(value)} entries"
+def _dataframe_info_lines(
+    df: pd.DataFrame,
+    *,
+    size_mb=None,
+    created=None,
+    note: Optional[str] = None,
+) -> list[str]:
+    """Build compact ``df.info()``-style summary lines (shape, nulls, memory, dtypes, columns)."""
+    n_rows, n_cols = df.shape
+    total_cells = n_rows * n_cols
+    nulls = int(df.isna().sum().sum()) if total_cells else 0
+    if total_cells == 0:
+        completeness = "empty"
+    elif nulls == 0:
+        completeness = "0 nulls (100% complete)"
     else:
-        text = str(value)
-    text = " ".join(text.split())
-    return text if len(text) <= max_len else text[: max_len - 3] + "..."
+        pct = 100.0 * (1.0 - nulls / total_cells)
+        completeness = f"{nulls:,} nulls ({pct:.1f}% non-null)"
+
+    mem_mb = df.memory_usage(deep=True).sum() / (1024 * 1024)
+    mem_str = "<0.01 MB" if mem_mb < 0.01 else f"{mem_mb:.2f} MB"
+
+    top_bits = [f"{n_rows:,} rows x {n_cols:,} columns", completeness, f"Memory {mem_str}"]
+    size_str = _fmt_size_mb(size_mb)
+    if size_str:
+        top_bits.append(f"Storage {size_str}")
+    created_str = _fmt_date(created)
+    if created_str:
+        top_bits.append(f"Created {created_str}")
+
+    dtype_counts = df.dtypes.astype(str).value_counts()
+    dtype_str = ", ".join(f"{dtype} ({count})" for dtype, count in dtype_counts.items())
+
+    col_names = [str(c) for c in df.columns]
+    max_preview = 8
+    shown = ", ".join(col_names[:max_preview])
+    extra = len(col_names) - max_preview
+    cols_str = f"{shown}, ... (+{extra} more)" if extra > 0 else shown
+
+    lines = ["  |  ".join(top_bits), f"Dtypes: {dtype_str}", f"Columns: {cols_str}"]
+    if note:
+        lines.insert(0, note)
+    return lines
 
 
-def _clean_meta_label(key: str) -> str:
-    """Turn a metadata key like ``workbench_model_type`` into ``Model Type``."""
-    stripped = key[len("workbench_") :] if key.startswith("workbench_") else key
-    return stripped.replace("_", " ").strip().title() or key
+def _upstream_artifact_details(kind: str, name: str) -> list[str]:
+    """Best-effort compact metadata (rows x cols, modified date) for an upstream DataSource or FeatureSet."""
+    details: list[str] = []
+    try:
+        if kind == "FeatureSet":
+            from workbench.cached.cached_feature_set import CachedFeatureSet
+
+            upstream = CachedFeatureSet(name)
+        elif kind == "DataSource":
+            from workbench.cached.cached_data_source import CachedDataSource
+
+            upstream = CachedDataSource(name)
+        else:
+            return details
+
+        if not upstream.exists():
+            return details
+        info = upstream.details() or {}
+        bits: list[str] = []
+        num_rows, num_cols = info.get("num_rows"), info.get("num_columns")
+        if num_rows is not None and num_cols is not None:
+            bits.append(f"{int(num_rows):,} rows x {int(num_cols):,} columns")
+        mod = _fmt_date(info.get("modified"))
+        if mod:
+            bits.append(f"Modified {mod}")
+        if bits:
+            details.append("  |  ".join(bits))
+    except Exception as e:
+        log.debug(f"Could not fetch metadata for upstream {kind} '{name}': {e}")
+    return details
 
 
-def build_auto_report(artifact, generated_at: Optional[datetime] = None) -> Report:
-    """Build a starter auto-report :class:`Report` for any Workbench Artifact.
+def _resolve_input_info(artifact, type_slug: str, df: Optional[pd.DataFrame] = None) -> InputInfo:
+    """Build the Page 1 InputInfo summary (with hyperlink to upstream Auto Report when applicable)."""
+    try:
+        raw_input = artifact.get_input() if hasattr(artifact, "get_input") else None
+    except Exception:
+        raw_input = None
+    raw_input = str(raw_input).strip() if raw_input is not None else ""
+    is_df_or_unknown = not raw_input or raw_input.lower() in {"unknown", "none", "dataframe"}
 
-    Args:
-        artifact (Artifact): Any DataSource, FeatureSet, Model, Endpoint, or LocalArtifact.
-        generated_at (Optional[datetime]): Override report generation timestamp (Defaults to now UTC).
+    if type_slug == "models":
+        if is_df_or_unknown:
+            details = ["Trained directly from an in-memory Pandas DataFrame"]
+            if hasattr(artifact, "features"):
+                try:
+                    feats = artifact.features()
+                    if feats:
+                        details.append(f"Features: {len(feats)} columns")
+                except Exception:
+                    pass
+            return InputInfo(kind="DataFrame", name="Pandas DataFrame", details=details)
 
-    Returns:
-        Report: A ready-to-save/upload Report instance.
+        loc = auto_report_location("feature_sets", raw_input)
+        details = _upstream_artifact_details("FeatureSet", raw_input) if hasattr(artifact, "meta") else []
+        return InputInfo(
+            kind="FeatureSet",
+            name=raw_input,
+            details=details,
+            report_label="Auto Data Quality",
+            report_url=report_dashboard_url(loc),
+            report_location=loc,
+        )
+
+    if type_slug == "feature_sets":
+        if is_df_or_unknown:
+            details = (
+                _dataframe_info_lines(df, note="Built directly from an in-memory Pandas DataFrame")
+                if df is not None
+                else ["Built directly from an in-memory Pandas DataFrame"]
+            )
+            return InputInfo(kind="DataFrame", name="Pandas DataFrame", details=details)
+
+        loc = auto_report_location("data_sources", raw_input)
+        details = _upstream_artifact_details("DataSource", raw_input) if hasattr(artifact, "meta") else []
+        return InputInfo(
+            kind="DataSource",
+            name=raw_input,
+            details=details,
+            report_label="Auto Data Quality",
+            report_url=report_dashboard_url(loc),
+            report_location=loc,
+        )
+
+    # DataSource (S3 file, external source, or Pandas DataFrame)
+    size_mb = None
+    created = None
+    try:
+        size_mb = artifact.size() if hasattr(artifact, "size") else None
+    except Exception:
+        pass
+    try:
+        created = artifact.created() if hasattr(artifact, "created") else None
+    except Exception:
+        pass
+
+    details = _dataframe_info_lines(df, size_mb=size_mb, created=created) if df is not None else []
+    if not details:
+        fallback_bits = []
+        size_str = _fmt_size_mb(size_mb)
+        if size_str:
+            fallback_bits.append(f"Storage {size_str}")
+        created_str = _fmt_date(created)
+        if created_str:
+            fallback_bits.append(f"Created {created_str}")
+        if fallback_bits:
+            details.append("  |  ".join(fallback_bits))
+
+    if raw_input.lower().startswith("s3://"):
+        return InputInfo(kind="S3 File", name=raw_input, details=details)
+    if not is_df_or_unknown:
+        return InputInfo(kind="Source", name=raw_input, details=details)
+    return InputInfo(kind="DataFrame", name="Pandas DataFrame", details=details)
+
+
+def _infer_key_col(df: pd.DataFrame, artifact=None) -> Optional[str]:
+    """Infer a row-identifier column from the artifact (e.g. FeatureSet.id_column) or common names."""
+    id_col = getattr(artifact, "id_column", None)
+    if isinstance(id_col, str) and id_col in df.columns:
+        return id_col
+    lower_map = {str(c).lower(): c for c in df.columns}
+    for candidate in _COMMON_KEY_COLS:
+        if candidate in lower_map:
+            return lower_map[candidate]
+    return None
+
+
+def _infer_smiles_col(df: pd.DataFrame) -> Optional[str]:
+    """Return the SMILES column name (case-insensitive) if present in ``df``."""
+    for col in df.columns:
+        if str(col).lower() == "smiles":
+            return col
+    return None
+
+
+def _infer_target_col(artifact, type_slug: str, df: pd.DataFrame) -> Optional[str]:
+    """Resolve a numeric regression target for a DataSource or FeatureSet.
+
+    Checks in order:
+    1. ``workbench_target`` in the artifact's own metadata
+    2. Downstream regression Model(s) via ``CachedMeta`` (direct input for a
+       FeatureSet, or via child FeatureSets for a DataSource)
     """
-    type_slug, display_type = artifact_type_info(artifact)
-    generated = generated_at or datetime.now(timezone.utc)
-    generated_str = _fmt_datetime(generated)
-    generated_date = _fmt_datetime(generated, date_only=True)
+    # 1. Explicit target stored in artifact metadata
+    try:
+        meta = artifact.workbench_meta() or {}
+    except Exception:
+        meta = {}
+    meta_target = meta.get("workbench_target")
+    if meta_target:
+        resolved = resolve_primary_target(meta_target)
+        if resolved in df.columns and pd.api.types.is_numeric_dtype(df[resolved]):
+            return resolved
 
-    summary_data = dict(artifact.summary() or {})
-    name = summary_data.get("name") or artifact.name
-    status = str(summary_data.get("workbench_status") or "unknown")
-    owner = str(summary_data.get("workbench_owner") or "unknown")
-    input_ref = str(summary_data.get("input") or "unknown")
-    size_str = _fmt_size(summary_data.get("size"))
-    created_str = _fmt_datetime(summary_data.get("created"))
-    created_date = _fmt_datetime(summary_data.get("created"), date_only=True)
-    modified_str = _fmt_datetime(summary_data.get("modified"))
+    # 2. Downstream regression model lookup (only for AWS-backed artifacts that carry .meta)
+    if not hasattr(artifact, "meta"):
+        return None
+    try:
+        from workbench.cached.cached_meta import CachedMeta
+        from workbench.core.artifacts.model_core import ModelCore
 
-    # Tags (handle both list and tag_delimiter-joined string)
-    raw_tags = summary_data.get("workbench_tags")
-    if isinstance(raw_tags, str):
-        tags = [t for t in raw_tags.split(getattr(artifact, "tag_delimiter", "::")) if t]
-    elif isinstance(raw_tags, (list, tuple)):
-        tags = [str(t) for t in raw_tags if t]
-    else:
-        tags = []
+        cm = CachedMeta()
+        if type_slug == "feature_sets":
+            fs_names = {artifact.name}
+        elif type_slug == "data_sources":
+            fs_df = cm.feature_sets(details=True)
+            if fs_df is None or fs_df.empty or "Input" not in fs_df.columns:
+                return None
+            fs_names = set(fs_df.loc[fs_df["Input"] == artifact.name, "Feature Group"].dropna().tolist())
+        else:
+            return None
 
-    raw_health = summary_data.get("health_tags") or []
-    health_tags = [str(t) for t in raw_health if t] if isinstance(raw_health, (list, tuple)) else [str(raw_health)]
+        if not fs_names:
+            return None
 
-    # Extra artifact-specific metadata rows
-    extra_rows = []
-    for key in sorted(summary_data.keys()):
-        if key in _CORE_KEYS or key in _SKIP_BLOB_KEYS:
-            continue
-        formatted = _fmt_meta_value(summary_data[key])
-        if formatted != "-":
-            extra_rows.append([_clean_meta_label(key), formatted])
+        models_df = cm.models(details=True)
+        if models_df is None or models_df.empty or "Input" not in models_df.columns:
+            return None
 
-    core_rows = [
-        ["Name", str(name)],
-        ["Type", display_type],
-        ["Status", status],
-        ["Owner", owner],
-        ["Input", input_ref],
-        ["Size", size_str],
-        ["Created", created_str],
-        ["Modified", modified_str],
-        ["Generated", generated_str],
-        ["Tags", ", ".join(tags) if tags else "-"],
-        ["Health", ", ".join(health_tags) if health_tags else "Healthy"],
-    ]
-    if summary_data.get("aws_arn"):
-        core_rows.append(["AWS ARN", _fmt_meta_value(summary_data["aws_arn"], max_len=92)])
+        matching = models_df[models_df["Input"].isin(fs_names)]
+        if "Type" in matching.columns:
+            reg_matches = matching[matching["Type"].astype(str).str.lower().isin(_REGRESSOR_TYPES)]
+            if not reg_matches.empty:
+                matching = reg_matches
 
-    def metadata_pages(report: Report):
-        flow = Paginator(
-            report,
-            f"{display_type} metadata",
-            f"Auto-generated snapshot captured on {generated_str}.",
-        )
-        flow.tiles(
-            [
-                ("Type", display_type),
-                ("Status", status),
-                ("Size", size_str),
-                ("Owner", _fmt_meta_value(owner, max_len=18)),
-            ]
-        )
-        flow.label("Core artifact details")
-        flow.table(["Field", "Value"], core_rows, aligns=["left", "left"])
+        for model_name in matching["Model Group"].dropna().tolist():
+            try:
+                raw_target = ModelCore(model_name).target()
+                resolved = resolve_primary_target(raw_target) if raw_target else None
+                if resolved and resolved in df.columns and pd.api.types.is_numeric_dtype(df[resolved]):
+                    return resolved
+            except Exception as e:
+                log.debug(f"Could not inspect downstream model '{model_name}' for target: {e}")
+    except Exception as e:
+        log.debug(f"Downstream target resolution skipped for '{artifact.name}': {e}")
 
-        if extra_rows:
-            flow.heading("Artifact metadata")
-            flow.table(["Field", "Value"], extra_rows, aligns=["left", "left"])
+    return None
 
-        return flow.figs
 
-    # Summary page filters & card
-    filters = [
-        f"{display_type}: {name}",
-        f"Generated: {generated_str}",
-        f"Status: {status} | Owner: {owner}",
-    ]
-    if input_ref and input_ref != "unknown":
-        filters.append(f"Input: {input_ref}")
+_DEFAULT_MAX_ROWS = 100_000
 
-    field_count = len(core_rows) + len(extra_rows)
-    card = Summary(
-        label="Metadata",
-        headline=f"{display_type} '{name}' snapshot ({generated_date}).",
-        stats=[("Size", size_str), ("Created", created_date), ("Fields", str(field_count))],
-        hero=(status.capitalize(), "status"),
-        needs_action=bool(health_tags),
-        size="half_height",
+
+def _pull_artifact_dataframe(artifact, limit: int = _DEFAULT_MAX_ROWS) -> Optional[pd.DataFrame]:
+    """Retrieve the artifact's full DataFrame (up to ``limit`` rows), minus AWS internal columns.
+
+    Prefers ``pull_dataframe(limit=...)``, then Athena ``SELECT * LIMIT ...`` for raw
+    ``AthenaSource`` instances, falling back to ``sample()`` only for lightweight stubs.
+    """
+    df = None
+    if hasattr(artifact, "pull_dataframe"):
+        try:
+            df = artifact.pull_dataframe(limit=limit)
+        except Exception as e:
+            log.warning(f"Could not pull dataframe for '{artifact.name}': {e}")
+    elif hasattr(artifact, "query") and hasattr(artifact, "table"):
+        try:
+            df = artifact.query(f'SELECT * FROM "{artifact.table}" LIMIT {limit}')
+        except Exception as e:
+            log.warning(f"Could not query table for '{artifact.name}': {e}")
+    if (df is None or not isinstance(df, pd.DataFrame) or df.empty) and hasattr(artifact, "sample"):
+        try:
+            df = artifact.sample()
+        except Exception as e:
+            log.warning(f"Could not sample '{artifact.name}': {e}")
+    if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+        return None
+    drop_cols = [c for c in df.columns if str(c).lower() in _AWS_INTERNAL_COLS]
+    return df.drop(columns=drop_cols) if drop_cols else df
+
+
+def _build_data_quality_auto_report(
+    artifact,
+    type_slug: str,
+    display_type: str,
+    generated: datetime,
+    key: Optional[str] = None,
+    target: Optional[str] = None,
+    readiness: bool = True,
+) -> Optional[Report]:
+    """Build an Auto Data Quality report for a DataSource or FeatureSet (matches data_quality_report)."""
+    df = _pull_artifact_dataframe(artifact)
+    if df is None:
+        log.info(f"No data available for {display_type} '{artifact.name}'; skipping Auto Data Quality report.")
+        return None
+
+    key_col = key if (key and key in df.columns) else _infer_key_col(df, artifact=artifact)
+    smiles_col = _infer_smiles_col(df)
+    target_col = target if (target and target in df.columns) else _infer_target_col(artifact, type_slug, df)
+
+    dq = data_quality(
+        df,
+        key=key_col,
+        target=target_col,
+        smiles_col=smiles_col,
+        readiness=readiness,
     )
+
+    n_warnings = len(dq.findings[dq.findings["severity"] == "warn"]) if not dq.findings.empty else 0
+    verdict = f"{n_warnings} warning{'s' if n_warnings != 1 else ''} found" if n_warnings else "no warnings found"
+    target_note = f", target={target_col}" if target_col else ""
+    row_note = (
+        f"{len(df):,} rows (capped at {_DEFAULT_MAX_ROWS:,})" if len(df) >= _DEFAULT_MAX_ROWS else f"{len(df):,} rows"
+    )
+    summary_text = (
+        f"Auto Data Quality report for {display_type} '{artifact.name}' "
+        f"({row_note} x {len(df.columns)} columns{target_note}; {verdict})."
+    )
+    filters = [
+        f"{display_type}: {artifact.name} ({row_note} x {len(df.columns)} columns)",
+        f"Generated: {_fmt_timestamp(generated)}",
+    ]
+    if target_col:
+        filters.append(f"Target: {target_col}")
 
     report = Report(
-        title=f"{display_type}: {name}",
-        name=f"auto_{type_slug}_{name}",
-        summary=f"Auto-generated artifact report for {display_type} '{name}' ({generated_date}).",
+        title=f"Auto Data Quality: {artifact.name}",
+        name=f"auto_{type_slug}_{artifact.name}",
+        summary=summary_text,
         filters=filters,
+        input_info=_resolve_input_info(artifact, type_slug, df=df),
     )
-    report.add(Section(pages=[metadata_pages], frames={}, summary=card, about=[str(name)]))
+    report.add(sections.data_quality(dq, title="Data quality", about=artifact.name))
     return report
 
 
-def publish_auto_report(artifact, report_store=None, generated_at: Optional[datetime] = None) -> str:
+def _resolve_model_predictions(model) -> tuple[Optional[str], Optional[pd.DataFrame]]:
+    """Find the best available captured predictions for a Model (default run -> validation -> training)."""
+    candidates: list[str] = []
+    if hasattr(model, "default_inference_run"):
+        try:
+            default_run = model.default_inference_run()
+            if default_run:
+                candidates.append(default_run)
+        except Exception as e:
+            log.debug(f"Could not resolve default_inference_run for '{model.name}': {e}")
+    for fallback in ("validation", "training"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    for run_name in candidates:
+        try:
+            df = model.get_inference_predictions(run_name)
+        except Exception as e:
+            log.debug(f"Could not pull '{run_name}' predictions for '{model.name}': {e}")
+            continue
+        if isinstance(df, pd.DataFrame) and not df.empty:
+            return run_name, df
+    return None, None
+
+
+def _build_classifier_auto_report(model, run_name: Optional[str], generated: datetime) -> Optional[Report]:
+    """Build a compact Auto Model Performance report for a Classifier from stored metrics/confusion matrix."""
+    metrics_df = None
+    cm_df = None
+    capture = run_name or "default"
+    if hasattr(model, "get_inference_metrics"):
+        try:
+            metrics_df = model.get_inference_metrics(capture)
+        except Exception as e:
+            log.debug(f"Could not pull classifier metrics for '{model.name}': {e}")
+    if hasattr(model, "confusion_matrix"):
+        try:
+            cm_df = model.confusion_matrix(capture)
+        except Exception as e:
+            log.debug(f"Could not pull confusion matrix for '{model.name}': {e}")
+
+    has_metrics = isinstance(metrics_df, pd.DataFrame) and not metrics_df.empty
+    has_cm = isinstance(cm_df, pd.DataFrame) and not cm_df.empty
+    if not has_metrics and not has_cm:
+        return None
+
+    target = model.target() if hasattr(model, "target") else None
+    target_str = str(target) if target else "classification"
+    filters = [
+        f"Model: {model.name} (classifier, target={target_str})",
+        f"Inference run: {capture}",
+        f"Generated: {_fmt_timestamp(generated)}",
+    ]
+
+    def _df_to_cells(df: pd.DataFrame) -> tuple[list[str], list[list[str]]]:
+        display = df.reset_index() if df.index.name or not isinstance(df.index, pd.RangeIndex) else df
+        cols = [str(c) for c in display.columns]
+        rows = [
+            [f"{v:.3g}" if isinstance(v, float) else ("" if pd.isna(v) else str(v)) for v in row]
+            for row in display.head(15).itertuples(index=False)
+        ]
+        return cols, rows
+
+    def build_pages(report: Report):
+        flow = Paginator(report, f"Model performance: {target_str}", f"Classifier evaluation ({capture}).")
+        if has_metrics:
+            flow.label("Classification metrics")
+            cols, rows = _df_to_cells(metrics_df)
+            flow.table(cols, rows)
+        if has_cm:
+            flow.heading("Confusion matrix")
+            cols, rows = _df_to_cells(cm_df)
+            flow.table(cols, rows)
+        return flow.figs
+
+    card = Summary(
+        label="Classification performance",
+        headline=f"Classifier evaluation on '{capture}' for {model.name}.",
+        stats=[("Run", str(capture)), ("Target", target_str)],
+        size="half_height",
+    )
+    report = Report(
+        title=f"Auto Model Performance: {model.name}",
+        name=f"auto_models_{model.name}",
+        summary=f"Auto Model Performance report for classifier '{model.name}' ({capture}).",
+        filters=filters,
+        input_info=_resolve_input_info(model, "models"),
+    )
+    report.add(Section(pages=[build_pages], frames={}, summary=card, about=[model.name]))
+    return report
+
+
+def _build_model_performance_auto_report(model, generated: datetime) -> Optional[Report]:
+    """Build an Auto Model Performance report for a Model."""
+    raw_type = getattr(model, "model_type", None)
+    model_type_val = getattr(raw_type, "value", str(raw_type or "")).lower()
+
+    run_name, pred_df = _resolve_model_predictions(model)
+
+    if model_type_val == "classifier":
+        return _build_classifier_auto_report(model, run_name, generated)
+
+    if model_type_val and model_type_val not in _REGRESSOR_TYPES:
+        log.info(f"Model '{model.name}' has type '{model_type_val}'; skipping Auto Model Performance report.")
+        return None
+
+    if pred_df is None:
+        log.info(f"No captured predictions available for Model '{model.name}'; skipping Auto Model Performance report.")
+        return None
+
+    raw_target = model.target() if hasattr(model, "target") else None
+    target = resolve_primary_target(raw_target) if raw_target else None
+    if not target or target not in pred_df.columns:
+        log.info(f"Target '{target}' not found in predictions for Model '{model.name}'; skipping auto report.")
+        return None
+
+    pred_col = f"{target}_pred" if f"{target}_pred" in pred_df.columns else "prediction"
+    if pred_col not in pred_df.columns:
+        log.info(f"Prediction column '{pred_col}' not found for Model '{model.name}'; skipping auto report.")
+        return None
+
+    key_col = _infer_key_col(pred_df)
+    perf_section = sections.performance(pred_df, target, prediction=pred_col, key=key_col, about=model.name)
+    filters = [
+        f"Model: {model.name} ({model_type_val or 'regressor'})",
+        f"Target: {target} | Run: {run_name} ({len(pred_df):,} rows)",
+        f"Generated: {_fmt_timestamp(generated)}",
+    ]
+
+    report = Report(
+        title=f"Auto Model Performance: {model.name}",
+        name=f"auto_models_{model.name}",
+        summary=f"Auto Model Performance report for '{model.name}' scored on {run_name} ({len(pred_df):,} rows).",
+        filters=filters,
+        input_info=_resolve_input_info(model, "models", df=pred_df),
+    )
+    report.add(perf_section)
+    return report
+
+
+def build_auto_report(
+    artifact,
+    generated_at: Optional[datetime] = None,
+    *,
+    key: Optional[str] = None,
+    target: Optional[str] = None,
+    readiness: bool = True,
+) -> Optional[Report]:
+    """Build the appropriate auto-report :class:`Report` for a Workbench Artifact, or None.
+
+    - DataSource / FeatureSet -> ``Auto Data Quality`` (with noise floor + Model Readiness when
+      a target is provided, set in ``workbench_target``, or resolved from a downstream Model)
+    - Model -> ``Auto Model Performance``
+    - Endpoint (and unsupported artifact types) -> ``None``
+
+    Args:
+        artifact (Artifact): A Workbench DataSource, FeatureSet, Model, or Endpoint.
+        generated_at (Optional[datetime]): Override report generation timestamp (Defaults to now UTC).
+        key (Optional[str]): Explicit key column for Data Quality reports.
+        target (Optional[str]): Explicit target column for Data Quality + Model Readiness reports.
+        readiness (bool): Run ``model_readiness`` when target + features/SMILES exist (Defaults to True).
+
+    Returns:
+        Optional[Report]: A ready-to-save/upload Report, or None if not applicable/available.
+    """
+    type_slug, display_type = artifact_type_info(artifact)
+    generated = generated_at or datetime.now(timezone.utc)
+
+    if type_slug in ("data_sources", "feature_sets"):
+        return _build_data_quality_auto_report(
+            artifact, type_slug, display_type, generated, key=key, target=target, readiness=readiness
+        )
+    if type_slug == "models":
+        return _build_model_performance_auto_report(artifact, generated)
+    return None
+
+
+def publish_auto_report(
+    artifact,
+    report_store=None,
+    generated_at: Optional[datetime] = None,
+    publish_frames: bool = False,
+    *,
+    key: Optional[str] = None,
+    target: Optional[str] = None,
+    readiness: bool = True,
+) -> Optional[str]:
     """Build an auto report, upload it to ReportStore, and link it on the artifact.
+
+    Returns ``None`` without touching ReportStore or artifact metadata when no auto
+    report applies (e.g. Endpoints, or Models with no captured predictions yet).
 
     Args:
         artifact (Artifact): The Workbench artifact to report on.
         report_store (Optional[ReportStoreCore]): Store to upload to (defaults to ``ReportStore()``).
         generated_at (Optional[datetime]): Override report generation timestamp (Defaults to now UTC).
+        publish_frames (bool): Whether to also publish detail frames to ``DFStore`` (Defaults to False).
+        key (Optional[str]): Explicit key column for Data Quality reports.
+        target (Optional[str]): Explicit target column for Data Quality + Model Readiness reports.
+        readiness (bool): Run ``model_readiness`` when target + features/SMILES exist (Defaults to True).
 
     Returns:
-        str: Normalized ReportStore location (e.g. ``"/auto/models/abalone_regression"``).
+        Optional[str]: Normalized ReportStore location (e.g. ``"/auto/models/abalone_regression"``), or None.
     """
+    type_slug, display_type = artifact_type_info(artifact)
+    report = build_auto_report(artifact, generated_at=generated_at, key=key, target=target, readiness=readiness)
+    if report is None:
+        log.info(f"No auto report generated for {display_type} '{artifact.name}'.")
+        return None
+
     if report_store is None:
         from workbench.api.report_store import ReportStore
 
         report_store = ReportStore()
 
-    type_slug, display_type = artifact_type_info(artifact)
     location = auto_report_location(type_slug, artifact.name)
-    report = build_auto_report(artifact, generated_at=generated_at)
-
     stored_location = report_store.upsert(
         location,
         report,
@@ -269,7 +644,7 @@ def publish_auto_report(artifact, report_store=None, generated_at: Optional[date
             "artifact_label": display_type,
             "artifact": artifact.name,
         },
-        publish_frames=False,
+        publish_frames=publish_frames,
     )
     artifact.add_report(stored_location)
     log.info(f"Published auto report for {display_type} '{artifact.name}' -> {stored_location}")

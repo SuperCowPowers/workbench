@@ -3,9 +3,10 @@
 from workbench.reports import sections
 from workbench.reports.auto_report import auto_report_location, build_auto_report, publish_auto_report
 from workbench.reports.paginator import Paginator, Panel
-from workbench.reports.report import Note, Report, Section, Summary
+from workbench.reports.report import InputInfo, Note, Report, Section, Summary
 
 __all__ = [
+    "InputInfo",
     "Note",
     "Paginator",
     "Panel",

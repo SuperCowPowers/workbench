@@ -430,7 +430,6 @@ class EndpointCore(AWSArtifact):
         self.health_check(deep=True)
         self.refresh_meta()
         self.details()
-        self.generate_auto_report()
         return True
 
     def test_inference(self, num_rows: int = 100) -> pd.DataFrame:

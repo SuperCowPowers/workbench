@@ -106,6 +106,27 @@ class Note:
             raise ValueError(f"severity is one of {list(SEVERITY)}, not {self.severity!r}")
 
 
+@dataclass(frozen=True)
+class InputInfo:
+    """Provenance summary for a report's upstream input, rendered on Page 1.
+
+    Attributes:
+        kind (str): Input category, e.g. ``"FeatureSet"``, ``"DataSource"``, ``"S3 File"``, ``"DataFrame"``.
+        name (str): Display name or URI of the input (e.g. ``"aqsol_features"``, ``"s3://bucket/data.csv"``).
+        details (List[str]): Compact metadata items shown beneath the input name.
+        report_label (Optional[str]): Label for the input's linked report (e.g. ``"Auto Data Quality"``).
+        report_url (Optional[str]): Clickable URL to open the input's report (written as a PDF URI link).
+        report_location (Optional[str]): Logical ReportStore path shown when no Dashboard URL is available.
+    """
+
+    kind: str
+    name: str
+    details: List[str] = field(default_factory=list)
+    report_label: Optional[str] = None
+    report_url: Optional[str] = None
+    report_location: Optional[str] = None
+
+
 @dataclass
 class Section:
     """Pages for a report, the detail frames behind them, and a card for the summary page.
@@ -160,6 +181,7 @@ class Report:
         summary: Optional[str] = None,
         filters: Optional[List[str]] = None,
         notes: Optional[List[Note]] = None,
+        input_info: Optional[InputInfo] = None,
     ):
         """Report Init
 
@@ -173,9 +195,13 @@ class Report:
                 page so a reader knows what the numbers cover.
             notes (Optional[List[Note]]): What a reader must know that the sections cannot work
                 out. Numbered in this order.
+            input_info (Optional[InputInfo]): Provenance summary for this artifact's upstream
+                input (e.g. FeatureSet/DataSource with a hyperlink to its Auto Report, or S3
+                file/DataFrame metadata), rendered on Page 1.
         """
         self.filters = list(filters or [])
         self.notes: List[Note] = list(notes or [])
+        self.input_info: Optional[InputInfo] = input_info
         self._abouts: List[List[str]] = []  # what each section added is about
         self._homes: Dict[int, plt.Figure] = {}  # the page each note is printed on, by note index
         self._marks: List[Tuple[plt.Figure, Tuple[float, float, float, float], int, object]] = []
@@ -183,7 +209,7 @@ class Report:
         self.summary = summary
         # Each card with the index of its section's first page function and what the section is about
         self._cards: List[Tuple[Summary, int, List[str]]] = []
-        self._links: List[Tuple[int, Tuple[float, float, float, float], int]] = []
+        self._links: List[Tuple[int, Tuple[float, float, float, float], Union[int, str]]] = []
         self._bookmarks: List[Tuple[str, int]] = []
         self.name = name or re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")
         self.frames: Dict[str, pd.DataFrame] = {
@@ -498,13 +524,127 @@ class Report:
 
         flow.block(height + 0.008, draw)
 
+    @staticmethod
+    def _wrap_measured(text: str, max_w: float, size: float, font: Optional[str] = None) -> List[str]:
+        """Wrap text by measured width; breaks long unspaced tokens (like S3 URIs) cleanly."""
+        words = text.split()
+        if not words:
+            return [""]
+        lines: List[str] = []
+        current = ""
+        for word in words:
+            trial = f"{current} {word}".strip()
+            if current and pages.text_width(trial, size, font) > max_w:
+                lines.append(current)
+                current = word
+            else:
+                current = trial
+            # Break an overly long token (e.g. a long S3 URI) cleanly across lines
+            while pages.text_width(current, size, font) > max_w and len(current) > 12:
+                cut = len(current) - 1
+                while cut > 8 and pages.text_width(current[:cut], size, font) > max_w:
+                    cut -= 1
+                lines.append(current[:cut])
+                current = current[cut:]
+        if current:
+            lines.append(current)
+        return lines
+
+    def _draw_input_panel(self, flow: Paginator, url_links: List[Tuple[int, Tuple[float, float, float, float], str]]):
+        """Render the Page 1 'Input' provenance callout with an optional clickable input-report pill."""
+        info = self.input_info
+        x_text = pages.L + 0.018
+        x_right = pages.R - 0.016
+        has_link = bool(info.report_url)
+        btn_label = f"Open {info.report_label or 'Input Report'}"
+        btn_size = 8.2
+        btn_w = pages.text_width(btn_label, btn_size, pages.HEADING_FONT) + 0.026 if has_link else 0.0
+        btn_h = 0.024
+        btn_x0 = x_right - btn_w if has_link else x_right
+        avail_w = (btn_x0 - 0.018 - x_text) if has_link else (x_right - x_text)
+
+        name_size, name_lead = 9.6, 0.0160
+        detail_size, detail_lead = 8.3, 0.0142
+        name_lines = self._wrap_measured(info.name, avail_w, name_size, pages.HEADING_FONT)
+
+        detail_parts = [p for p in (info.details or []) if p]
+        if not has_link and info.report_location:
+            label = info.report_label or "Report"
+            detail_parts.append(f"{label}: ReportStore {info.report_location}")
+        detail_lines: List[str] = []
+        for part in detail_parts:
+            detail_lines.extend(self._wrap_measured(part, avail_w, detail_size))
+
+        content_h = 0.026 + len(name_lines) * name_lead + len(detail_lines) * detail_lead + 0.010
+        height = max(0.056, content_h)
+
+        def draw(fig, y):
+            pages.panel(fig, pages.L, y - height, pages.R, y, fill=pages.PANEL, edge=pages.RULE)
+            fig.add_artist(
+                Line2D(
+                    [pages.L + 0.0045, pages.L + 0.0045],
+                    [y - height + 0.006, y - 0.006],
+                    color=pages.ACCENTS[0],
+                    lw=3.0,
+                    solid_capstyle="round",
+                    transform=fig.transFigure,
+                )
+            )
+            fig.text(
+                x_text,
+                y - 0.010,
+                f"INPUT  |  {info.kind.upper()}",
+                fontname=pages.HEADING_FONT,
+                fontweight=pages.HEADING_WEIGHT,
+                fontsize=7.6,
+                color=pages.MUTED,
+                va="top",
+            )
+            cy = y - 0.026
+            for line in name_lines:
+                fig.text(
+                    x_text,
+                    cy,
+                    line,
+                    fontname=pages.HEADING_FONT,
+                    fontweight=pages.HEADING_WEIGHT,
+                    fontsize=name_size,
+                    color=pages.INK,
+                    va="top",
+                )
+                cy -= name_lead
+            for line in detail_lines:
+                fig.text(x_text, cy, line, fontsize=detail_size, color=pages.BODY, va="top")
+                cy -= detail_lead
+
+            if has_link:
+                mid_y = y - height / 2
+                by0, by1 = mid_y - btn_h / 2, mid_y + btn_h / 2
+                pages.panel(fig, btn_x0, by0, x_right, by1, fill="#EFF6FF", edge=pages.ACCENTS[1])
+                fig.text(
+                    (btn_x0 + x_right) / 2,
+                    mid_y - 0.0005,
+                    btn_label,
+                    fontname=pages.HEADING_FONT,
+                    fontweight=pages.HEADING_WEIGHT,
+                    fontsize=btn_size,
+                    color=pages.ACCENTS[1],
+                    ha="center",
+                    va="center",
+                )
+                url_links.append((len(flow.figs) - 1, (btn_x0, by0, x_right, by1), info.report_url))
+            return y - height - 0.008
+
+        flow.block(height + 0.008, draw)
+
     def _summary_pages(self, starts: List[int]) -> List[plt.Figure]:
-        """The summary: the author's sentence, the filters, the general notes, then a card per section.
+        """The summary: the author's sentence, the filters, input provenance, general notes, then section cards.
 
         Args:
             starts (List[int]): For each page function, the body page its first figure is.
         """
         flow = Paginator(self, "Summary", self.summary)
+        url_links: List[Tuple[int, Tuple[float, float, float, float], str]] = []
         if self.filters:
             if len(self.filters) <= COMPACT_FILTERS_MAX:
                 self._draw_filters_panel(flow)
@@ -512,6 +652,8 @@ class Report:
                 flow.label("What this report covers", pages.MUTED)
                 flow.lines([f"-  {line}" for line in self.filters])
                 flow.block(0.028, lambda fig, y: pages.rule(fig, y - 0.004, c=pages.HAIRLINE))
+        if self.input_info is not None:
+            self._draw_input_panel(flow, url_links)
         for index, note in enumerate(self.notes):
             if note.about is None:
 
@@ -543,7 +685,7 @@ class Report:
             flow.gap(CARD_GAP)  # between cards, never under the last one on a page
             flow.block(height, draw)
         figs = flow.figs
-        self._links = [(on, box, len(figs) + target) for _, on, box, target in placed]
+        self._links = [(on, box, len(figs) + target) for _, on, box, target in placed] + url_links
         self._bookmarks = [("Summary", 0)]
         for (card, _, _), (text, _, _, target) in zip(order, placed):
             text.set_text(f"PAGE {len(figs) + target + 1}")

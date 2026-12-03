@@ -50,6 +50,27 @@ def artifact_url(artifact_type: str, name: str) -> Optional[str]:
     return f"{base}/{page}?name={quote(name, safe='')}"
 
 
+def report_dashboard_url(location: str) -> Optional[str]:
+    """Build a full Dashboard URL for a ReportStore logical location.
+
+    Args:
+        location (str): Logical ReportStore path (e.g. ``"/auto/feature_sets/aqsol_features"``).
+
+    Returns:
+        Optional[str]: Full URL (e.g. ``"https://.../report/auto/feature_sets/aqsol_features"``),
+            or None if ``DASHBOARD_URL`` is unset.
+    """
+    base = dashboard_url()
+    if not base or not location:
+        return None
+    cleaned = location.strip().strip("/")
+    if cleaned.lower().endswith(".pdf"):
+        cleaned = cleaned[:-4].rstrip("/")
+    if not cleaned:
+        return None
+    return f"{base}/report/{quote(cleaned, safe='/')}"
+
+
 def open_page(page: str = "") -> Optional[str]:
     """Open a dashboard page in the browser (e.g. "contests", "models", "" for main).
 

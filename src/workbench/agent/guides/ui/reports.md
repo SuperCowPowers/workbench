@@ -21,6 +21,36 @@ print(out_pdf, "| exists already?", os.path.exists(out_pdf))
 `report.save` refuses to replace a file without `overwrite=True`. On success, give the user the
 full path and size. Save the script that built the report next to it, under the same name.
 
+## ReportStore, Artifact Links, and Auto Reports
+
+Reports are also a first-class stored artifact in Workbench via `ReportStore` (mirroring `DFStore`,
+rooted under `s3://<WORKBENCH_BUCKET>/reports/`):
+
+```python
+from workbench.api import DataSource, Model, ReportStore
+
+store = ReportStore()
+loc = store.upsert("/harmony/cmax/cmax_model", report)   # accepts Report, PDF path, or bytes
+store.list(prefix="/harmony")
+pdf_bytes = store.get(loc)                               # or dest_path="/tmp/cmax_model.pdf"
+
+# Link 0..N reports to any artifact — shown as clickable PDF links in the Dashboard
+Model("cmax-xgb").add_report(loc)
+Model("cmax-xgb").get_reports()
+```
+
+- **Auto Reports** run automatically on `onboard()` (and can be refreshed via
+  `artifact.generate_auto_report()`):
+  - `DataSource` & `FeatureSet` -> **Auto Data Quality** (`/auto/data_sources/<name>`,
+    `/auto/feature_sets/<name>`), pulling up to 100k rows and auto-resolving a regression target
+    from `workbench_target` or downstream models to include Model Readiness.
+  - `Model` -> **Auto Model Performance** (`/auto/models/<name>`), from `default_inference_run()`
+    -> `"validation"` -> `"training"`.
+  - `Endpoint` -> no auto report (supports attaching custom reports via `add_report()`).
+- **Page 1 Input provenance (`InputInfo`)**: pass `input_info=InputInfo(...)` to `Report(...)`
+  to show an Input summary box on Page 1 with an optional clickable PDF link to the upstream
+  artifact's report (Auto Reports populate this automatically across `Model -> FeatureSet -> DataSource`).
+
 ## Report and sections
 
 `workbench.reports` composes a report from sections. Each turns an analysis result into pages

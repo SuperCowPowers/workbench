@@ -41,7 +41,7 @@ class EndpointDetails(PluginInterface):
             id=self.component_id,
             children=[
                 html.H3(id=f"{self.component_id}-header", children="Endpoint: Loading..."),
-                dcc.Markdown(id=f"{self.component_id}-details", dangerously_allow_html=True),
+                dcc.Markdown(id=f"{self.component_id}-details", dangerously_allow_html=True, link_target="_blank"),
             ],
         )
 

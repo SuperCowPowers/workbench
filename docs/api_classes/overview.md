@@ -17,6 +17,7 @@ These classes provide high-level APIs for the Workbench package, they enable you
 - **[InferenceCache](inference_cache.md):** Client-side S3 caching wrapper around an Endpoint's `inference()`
 - **[ParameterStore](parameter_store.md):** Manages AWS Parameter Store (workbench-bucket config, model metadata, feature lists)
 - **[DFStore](df_store.md):** Manages DataFrames in AWS S3 (Parquet/Snappy)
+- **[ReportStore](report_store.md):** Manages PDF reports in AWS S3 (linked to artifacts and viewable in the Dashboard)
 - **InferenceStore:** Manages inference results in Athena-queryable Parquet on S3
 - **PublicData:** Read-only access to public S3 datasets (`comp_chem/*`)
 

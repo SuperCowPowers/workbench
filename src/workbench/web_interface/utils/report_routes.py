@@ -1,5 +1,6 @@
 """Flask routes for serving PDF reports from ReportStore in the Workbench Dashboard."""
 
+import io
 import logging
 from pathlib import Path
 from urllib.parse import quote
@@ -7,10 +8,53 @@ from urllib.parse import quote
 from flask import Response, request
 
 from workbench.core.report_store_core import ReportStoreCore
+from workbench.utils.dashboard_utils import dashboard_url
 
 log = logging.getLogger("workbench")
 
 REPORT_ROUTE_PREFIX = "/report"
+
+
+def _rewrite_report_urls(pdf_bytes: bytes, configured_base: str | None, request_base: str) -> bytes:
+    """Rewrite internal ``<DASHBOARD_URL>/report/...`` PDF links to the active Dashboard origin.
+
+    Stored PDFs carry the canonical ``DASHBOARD_URL`` (so downloaded/shared PDFs open on the
+    deployed Dashboard). When served from a different origin — such as ``http://localhost:8000``
+    during local development — rewrite matching ``/URI`` link annotations on the fly so clicking
+    an upstream Input Report hyperlink stays on the active Dashboard server.
+    """
+    if not configured_base:
+        return pdf_bytes
+    old_prefix = f"{configured_base.rstrip('/')}{REPORT_ROUTE_PREFIX}/"
+    new_prefix = f"{request_base.rstrip('/')}{REPORT_ROUTE_PREFIX}/"
+    if old_prefix == new_prefix:
+        return pdf_bytes
+
+    try:
+        from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject, TextStringObject
+
+        writer = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf_bytes)))
+        changed = False
+        for page in writer.pages:
+            for ref in page.get("/Annots") or []:
+                annot = ref.get_object()
+                action = annot.get("/A")
+                if action is None:
+                    continue
+                action_obj = action.get_object()
+                uri = action_obj.get("/URI")
+                if isinstance(uri, str) and uri.startswith(old_prefix):
+                    action_obj[NameObject("/URI")] = TextStringObject(new_prefix + uri[len(old_prefix) :])
+                    changed = True
+        if not changed:
+            return pdf_bytes
+        buf = io.BytesIO()
+        writer.write(buf)
+        return buf.getvalue()
+    except Exception as e:
+        log.debug(f"Could not rewrite PDF report URLs: {e}")
+        return pdf_bytes
 
 
 def report_url(location: str, download: bool = False) -> str:
@@ -61,6 +105,8 @@ def register_report_routes(server, report_store: ReportStoreCore | None = None):
 
         if pdf_bytes is None:
             return Response(f"Report not found: {normalized}", status=404, mimetype="text/plain")
+
+        pdf_bytes = _rewrite_report_urls(pdf_bytes, dashboard_url(), request.url_root)
 
         download = request.args.get("download", "").lower() in {"1", "true", "yes"}
         disposition = "attachment" if download else "inline"

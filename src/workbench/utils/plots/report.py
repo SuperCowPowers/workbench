@@ -236,16 +236,17 @@ def badge(fig: plt.Figure, x: float, y: float, label: str, color: str) -> float:
 
 def navigate(
     path: Union[str, Path],
-    links: Sequence[Tuple[int, Tuple[float, float, float, float], int]] = (),
+    links: Sequence[Tuple[int, Tuple[float, float, float, float], Union[int, str]]] = (),
     bookmarks: Sequence[Tuple[str, int]] = (),
     title: Optional[str] = None,
 ) -> None:
-    """Give a written PDF its navigation: regions that jump to a page, bookmarks, and a title.
+    """Give a written PDF its navigation: page jumps, external URL links, bookmarks, and a title.
 
     Args:
         path (Union[str, Path]): The PDF, rewritten in place.
-        links (Sequence[Tuple[int, Tuple[float, float, float, float], int]]): For each link, the
-            page it sits on, its (x0, y0, x1, y1) box in figure coordinates, and the page it opens.
+        links (Sequence[Tuple[int, Tuple[float, float, float, float], Union[int, str]]]): For each
+            link, the page it sits on, its (x0, y0, x1, y1) box in figure coordinates, and either
+            the 0-based page index it jumps to or an external URL string to open.
         bookmarks (Sequence[Tuple[str, int]]): The reader's outline: each entry's text and the
             page it opens. A PDF with bookmarks opens with the outline showing.
         title (Optional[str]): The document title a reader shows in its window and search.
@@ -259,7 +260,10 @@ def navigate(
     for page, (x0, y0, x1, y1), target in links:
         width, height = float(writer.pages[page].mediabox.width), float(writer.pages[page].mediabox.height)
         rect = (x0 * width, y0 * height, x1 * width, y1 * height)
-        writer.add_annotation(page, Link(rect=rect, border=[0, 0, 0], target_page_index=target))
+        if isinstance(target, str):
+            writer.add_annotation(page, Link(rect=rect, border=[0, 0, 0], url=target))
+        else:
+            writer.add_annotation(page, Link(rect=rect, border=[0, 0, 0], target_page_index=target))
     for text, page in bookmarks:
         writer.add_outline_item(text, page)
     if bookmarks:

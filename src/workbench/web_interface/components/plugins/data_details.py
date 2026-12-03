@@ -46,7 +46,7 @@ class DataDetails(PluginInterface):
             id=component_id,
             children=[
                 html.H3(id=f"{component_id}-header", children="Loading..."),
-                dcc.Markdown(id=f"{component_id}-details", dangerously_allow_html=True),
+                dcc.Markdown(id=f"{component_id}-details", dangerously_allow_html=True, link_target="_blank"),
             ],
         )
 

@@ -207,10 +207,14 @@ class AWSArtifact(Artifact):
         else:
             self.log.info(f"No Metadata found: {key_to_delete}...")
 
-    def generate_auto_report(self) -> Union[str, None]:
+    def generate_auto_report(self, publish_frames: bool = True, **kwargs) -> Union[str, None]:
         """Generate and store this artifact's auto report in ReportStore and link it in metadata.
 
         Best-effort: logs a warning and returns None on failure so artifact onboarding is never blocked.
+
+        Args:
+            publish_frames (bool): Publish backing detail frames to DFStore (Defaults to True).
+            **kwargs (dict): Optional overrides forwarded to ``publish_auto_report`` (e.g. ``target``, ``key``).
 
         Returns:
             Union[str, None]: Normalized ReportStore location (e.g. ``"/auto/models/<name>"``), or None.
@@ -222,18 +226,24 @@ class AWSArtifact(Artifact):
         try:
             from workbench.reports.auto_report import publish_auto_report
 
-            return publish_auto_report(self, report_store=self.report_store)
+            loc = publish_auto_report(self, report_store=self.report_store, publish_frames=publish_frames, **kwargs)
+            if loc:
+                from workbench.cached.cached_meta import CachedMeta
+
+                CachedMeta().update_modified_timestamp(self)
+            return loc
         except Exception as e:
             self.log.warning(f"Failed to generate auto report for {self.name}: {e}")
             return None
 
     @classmethod
     def _delete_auto_report(cls, artifact_type: str, artifact_name: str):
-        """Best-effort cleanup of this artifact's owned auto report (leaves user reports untouched)."""
+        """Best-effort cleanup of this artifact's owned auto report and its published DFStore frames."""
         try:
             from workbench.reports.auto_report import auto_report_location
 
             cls.report_store.delete(auto_report_location(artifact_type, artifact_name))
+            cls.df_store.delete_recursive(f"/reports/auto_{artifact_type}_{artifact_name}")
         except Exception as e:
             cls.log.warning(f"Failed to delete auto report for {artifact_type}/{artifact_name}: {e}")
 

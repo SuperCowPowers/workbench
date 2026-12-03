@@ -90,11 +90,58 @@ def test_serve_report_not_found_and_invalid_paths(flask_client):
     assert flask_client.get("/report/harmony/%2e%2e/secret").status_code == 400
 
 
+def test_serve_report_rewrites_dashboard_urls_for_local_host(monkeypatch, tmp_path):
+    from pypdf import PdfReader
+    from workbench.reports import InputInfo, Paginator, Report, Section, Summary
+
+    monkeypatch.setattr(
+        "workbench.web_interface.utils.report_routes.dashboard_url",
+        lambda: "https://workbench-dashboard.com",
+    )
+
+    def page(report):
+        flow = Paginator(report, "Metrics", "Smoke test.")
+        flow.tiles([("R2", "0.91")])
+        return flow.figs
+
+    rep = Report(
+        "Model Perf",
+        summary="Smoke.",
+        input_info=InputInfo(
+            kind="FeatureSet",
+            name="aqsol_features",
+            report_label="Auto Data Quality",
+            report_url="https://workbench-dashboard.com/report/auto/feature_sets/aqsol_features",
+        ),
+    ).add(Section(pages=[page], summary=Summary("Metrics", "Good.", [("R2", "0.91")])))
+    pdf_path = tmp_path / "model.pdf"
+    rep.save(pdf_path, publish=False)
+
+    store = ReportStoreCore(s3_bucket="test-bucket", boto3_session=_MiniSession(_MiniS3Client()))
+    store.upsert("/auto/models/aqsol-regression", pdf_path)
+
+    app = Flask(__name__)
+    register_report_routes(app, report_store=store)
+    resp = app.test_client().get("/report/auto/models/aqsol-regression")
+    assert resp.status_code == 200
+
+    reader = PdfReader(io.BytesIO(resp.data))
+    uris = [
+        str(ref.get_object()["/A"].get_object()["/URI"])
+        for ref in (reader.pages[0].get("/Annots") or [])
+        if "/A" in ref.get_object() and "/URI" in ref.get_object()["/A"].get_object()
+    ]
+    assert uris == ["http://localhost/report/auto/feature_sets/aqsol_features"]
+
+
 def test_report_display_label_and_markdown_rendering():
     assert reports_to_markdown(None) == ""
     assert reports_to_markdown([]) == ""
 
-    assert report_display_label("/auto/models/cmax_xgb") == "Auto Report"
+    assert report_display_label("/auto/data_sources/aqsol_data") == "Auto Data Quality"
+    assert report_display_label("/auto/feature_sets/aqsol_features") == "Auto Data Quality"
+    assert report_display_label("/auto/models/cmax_xgb") == "Auto Model Performance"
+    assert report_display_label("/auto/other/foo") == "Auto Report"
     assert report_display_label("/harmony/cmax/cmax_model") == "cmax_model"
 
     # Disambiguate colliding basenames with parent segment
@@ -104,16 +151,13 @@ def test_report_display_label_and_markdown_rendering():
 
     md = reports_to_markdown(["/auto/models/cmax_xgb", "/harmony/cmax/cmax_model.pdf"])
     assert "**Reports:**" in md
-    assert 'href="/report/auto/models/cmax_xgb"' in md
-    assert ">Auto Report</a>" in md
-    assert 'href="/report/harmony/cmax/cmax_model"' in md
-    assert ">cmax_model</a>" in md
-    assert 'target="_blank" rel="noopener noreferrer"' in md
+    assert '[Auto Model Performance](/report/auto/models/cmax_xgb "/auto/models/cmax_xgb")' in md
+    assert '[cmax_model](/report/harmony/cmax/cmax_model "/harmony/cmax/cmax_model")' in md
 
-    # HTML escaping prevents injection
-    escaped = reports_to_markdown(['/custom/<script>"bad"</script>'])
-    assert "<script>" not in escaped
-    assert "&lt;script&gt;" in escaped
+    # Special characters in paths are URL-encoded and brackets in labels escaped
+    tricky = reports_to_markdown(["/custom/my [v1] (draft)"])
+    assert r"\[v1\]" in tricky
+    assert "/report/custom/my%20%5Bv1%5D%20%28draft%29" in tricky
 
 
 @pytest.fixture
@@ -132,6 +176,8 @@ def test_data_details_renders_reports_for_data_source_and_feature_set(stub_param
     from workbench.web_interface.components.plugins.data_details import DataDetails
 
     plugin = DataDetails()
+    container = plugin.create_component("ds-test")
+    assert container.children[1].link_target == "_blank"
 
     base_details = {
         "num_rows": 100,
@@ -150,7 +196,7 @@ def test_data_details_renders_reports_for_data_source_and_feature_set(stub_param
     # DataSource with reports in details
     ds_details = {**base_details, "workbench_reports": ["/auto/data_sources/abalone_data"]}
     md_ds = plugin.data_details_markdown(ds_details)
-    assert 'href="/report/auto/data_sources/abalone_data"' in md_ds
+    assert "(/report/auto/data_sources/abalone_data " in md_ds
 
     # FeatureSet with its own reports passed via update_properties
     fs_stub = MagicMock()
@@ -158,8 +204,8 @@ def test_data_details_renders_reports_for_data_source_and_feature_set(stub_param
     fs_stub.get_reports.return_value = ["/auto/feature_sets/abalone_features", "/harmony/abalone/dq"]
     fs_stub.details.return_value = dict(base_details)
     _header, md_fs = plugin.update_properties(fs_stub)
-    assert 'href="/report/auto/feature_sets/abalone_features"' in md_fs
-    assert 'href="/report/harmony/abalone/dq"' in md_fs
+    assert "(/report/auto/feature_sets/abalone_features " in md_fs
+    assert "(/report/harmony/abalone/dq " in md_fs
 
 
 def test_endpoint_details_renders_reports_and_allows_html(stub_param_store):
@@ -169,6 +215,7 @@ def test_endpoint_details_renders_reports_and_allows_html(stub_param_store):
     container = plugin.create_component("ep-test")
     md_component = container.children[1]
     assert md_component.dangerously_allow_html is True
+    assert md_component.link_target == "_blank"
 
     ep_stub = MagicMock()
     ep_stub.name = "abalone-regression"
@@ -178,19 +225,20 @@ def test_endpoint_details_renders_reports_and_allows_html(stub_param_store):
         "status": "InService",
         "instance": "ml.t2.medium",
         "variant": "AllTraffic",
-        "workbench_reports": ["/auto/endpoints/abalone-regression"],
+        "workbench_reports": ["/harmony/abalone/endpoint_eval"],
     }
     header, md = plugin.update_properties(ep_stub)
     assert header == "abalone-regression"
     assert "**Reports:**" in md
-    assert 'href="/report/auto/endpoints/abalone-regression"' in md
-    assert ">Auto Report</a>" in md
+    assert '[endpoint_eval](/report/harmony/abalone/endpoint_eval "/harmony/abalone/endpoint_eval")' in md
 
 
 def test_model_summary_renders_reports(stub_param_store):
     from workbench.web_interface.components.plugins.model_details import ModelSummary
 
     summary_plugin = ModelSummary()
+    container = summary_plugin.create_component("model-test")
+    assert container.children[1].link_target == "_blank"
     summary_plugin.params = stub_param_store
 
     model_stub = MagicMock()
@@ -209,5 +257,5 @@ def test_model_summary_renders_reports(stub_param_store):
     header, md = summary_plugin.update_properties(model_stub)
     assert header == "cmax_xgb"
     assert "**Reports:**" in md
-    assert 'href="/report/auto/models/cmax_xgb"' in md
-    assert 'href="/report/harmony/cmax/cmax_model"' in md
+    assert "(/report/auto/models/cmax_xgb " in md
+    assert "(/report/harmony/cmax/cmax_model " in md
