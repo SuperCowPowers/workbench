@@ -49,7 +49,7 @@ except ImportError:
 
 # Workbench Imports
 from workbench.local.meta import Meta as LocalMeta
-from workbench.utils.repl_utils import cprint, hyperlink, Spinner
+from workbench.utils.repl_utils import cprint, hyperlink, show, Spinner
 from workbench.utils.repl_themes import prompt_styles, current_theme, token_color
 from workbench.utils.cow_puns import random_cow_pun
 from workbench.utils.contest_utils import contest_summary
@@ -58,7 +58,6 @@ from workbench.utils.config_manager import ConfigManager, FatalConfigError
 from workbench.utils.log_utils import silence_logs
 from workbench.utils.sso_utils import SSO_TOKEN_ERRORS, sso_login_hint, with_sso_renewal
 from workbench.utils.web_utils import EGRESS_MODE
-from workbench.utils.chem_utils import vis
 
 # Egress dots
 EGRESS_LIGHTS = {"off": Token.Lightgreen, "guarded": Token.Blue, "full": Token.Darkyellow}
@@ -258,7 +257,7 @@ class WorkbenchShell:
             self.commands["recent_sessions"] = bosco_utils.recent_sessions
             cprint("lightpurple", f"Bosco: Claude via {PROVIDER_LABELS[self.bosco_provider]}")
 
-        self.commands["show"] = vis.show
+        self.commands["show"] = show
 
     def start(self):
         """Start the Workbench IPython shell"""

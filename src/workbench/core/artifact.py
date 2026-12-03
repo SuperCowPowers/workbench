@@ -297,7 +297,7 @@ class Artifact(ABC):
         """Get the list of ReportStore locations associated with this artifact.
 
         Returns:
-            list[str]: ReportStore logical locations (e.g. ``["/auto/models/my_model"]``).
+            list[str]: ReportStore logical locations (e.g. ``["/models/my_model/auto/model_performance"]``).
         """
         reports = self.workbench_meta().get("workbench_reports")
         if not reports:

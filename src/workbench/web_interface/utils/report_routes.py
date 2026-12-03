@@ -61,11 +61,11 @@ def report_url(location: str, download: bool = False) -> str:
     """Build the Dashboard URL path for a ReportStore logical location.
 
     Args:
-        location (str): Logical ReportStore path (e.g. ``"/auto/models/abalone_regression"``).
+        location (str): Logical ReportStore path (e.g. ``"/models/abalone_regression/auto/model_performance"``).
         download (bool): Append ``?download=1`` to hint an attachment download (Defaults to False).
 
     Returns:
-        str: URL path such as ``"/report/auto/models/abalone_regression"``.
+        str: URL path such as ``"/report/models/abalone_regression/auto/model_performance"``.
     """
     normalized = ReportStoreCore._normalize_location(location)
     encoded = quote(normalized.lstrip("/"), safe="/")

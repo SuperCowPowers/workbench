@@ -120,19 +120,46 @@ def tags_to_markdown(tags: str) -> str:
     return tag_markdown
 
 
+def _is_auto_report_location(cleaned: str) -> bool:
+    """Return True if a normalized ReportStore location is an auto report (current or legacy scheme)."""
+    parts = [p for p in cleaned.split("/") if p]
+    if cleaned.startswith("/auto/"):
+        return True
+    return len(parts) >= 4 and parts[2] == "auto"
+
+
 def report_display_label(location: str, all_locations: list[str] | None = None) -> str:
     """Turn a ReportStore logical location into a concise display label.
 
-    ``/auto/data_sources/...`` and ``/auto/feature_sets/...`` become
-    ``"Auto Data Quality"``; ``/auto/models/...`` becomes
-    ``"Auto Model Performance"``; any other ``/auto/...`` falls back to
-    ``"Auto Report"``. Custom reports use their basename (e.g.
-    ``"cmax_model"``), or ``"<parent> / <name>"`` when another linked report
-    shares the same basename.
+    Canonical scheme (``/<artifact_type>/<artifact_name>/{auto|custom}/<report_name>``):
+    - ``/.../auto/data_quality`` -> ``"Auto Data Quality"``
+    - ``/.../auto/model_performance`` -> ``"Auto Model Performance"``
+    - Any other ``/.../auto/<slug>`` -> ``"Auto <Title>"``
+    - Custom / shared reports -> basename (e.g. ``"cmax_model"``), or
+      ``"<scope> / <name>"`` when another linked report shares the same basename.
+
+    Also recognizes legacy ``/auto/<artifact_type>/<name>`` paths.
     """
     cleaned = "/" + location.strip().strip("/")
     if cleaned.lower().endswith(".pdf"):
         cleaned = cleaned[:-4].rstrip("/")
+
+    parts = [p for p in cleaned.split("/") if p]
+    if not parts:
+        return cleaned
+
+    # Canonical: /<artifact_type>/<artifact_name>/auto/<report_name>
+    if len(parts) >= 4 and parts[2] == "auto":
+        slug = parts[-1].lower()
+        if slug == "data_quality":
+            return "Auto Data Quality"
+        if slug == "model_performance":
+            return "Auto Model Performance"
+        if slug == "report":
+            return "Auto Report"
+        return f"Auto {slug.replace('_', ' ').title()}"
+
+    # Legacy: /auto/<artifact_type>/<artifact_name>
     if cleaned.startswith("/auto/data_sources/") or cleaned.startswith("/auto/feature_sets/"):
         return "Auto Data Quality"
     if cleaned.startswith("/auto/models/"):
@@ -140,19 +167,19 @@ def report_display_label(location: str, all_locations: list[str] | None = None) 
     if cleaned.startswith("/auto/"):
         return "Auto Report"
 
-    parts = [p for p in cleaned.split("/") if p]
-    if not parts:
-        return cleaned
     basename = parts[-1]
     if all_locations and len(parts) >= 2:
-        same_base = sum(
-            1
-            for loc in all_locations
-            if not loc.strip().startswith("/auto/")
-            and loc.strip().rstrip("/").removesuffix(".pdf").split("/")[-1] == basename
-        )
+        same_base = 0
+        for loc in all_locations:
+            norm = "/" + loc.strip().strip("/")
+            if norm.lower().endswith(".pdf"):
+                norm = norm[:-4].rstrip("/")
+            if not _is_auto_report_location(norm) and norm.split("/")[-1] == basename:
+                same_base += 1
         if same_base > 1:
-            return f"{parts[-2]} / {basename}"
+            # Skip literal "custom" folder when disambiguating colliding custom basenames
+            parent = parts[-3] if len(parts) >= 3 and parts[-2] == "custom" else parts[-2]
+            return f"{parent} / {basename}"
     return basename
 
 
@@ -166,7 +193,7 @@ def reports_to_markdown(reports: list[str] | None, base_url: str = "/report") ->
     directly in a new browser tab via Flask's ``/report/<location>`` route.
 
     Args:
-        reports (list[str] | None): ReportStore logical locations (e.g. ``["/auto/models/m1"]``).
+        reports (list[str] | None): ReportStore logical locations (e.g. ``["/models/m1/auto/model_performance"]``).
         base_url (str): Route prefix for serving reports (Defaults to ``"/report"``).
 
     Returns:

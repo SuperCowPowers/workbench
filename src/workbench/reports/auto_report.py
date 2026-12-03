@@ -57,9 +57,23 @@ def artifact_type_info(artifact) -> tuple[str, str]:
     return f"{cls_name.lower()}s", cls_name
 
 
+_AUTO_REPORT_NAMES = {
+    "data_sources": "data_quality",
+    "feature_sets": "data_quality",
+    "models": "model_performance",
+}
+
+
 def auto_report_location(artifact_type: str, artifact_name: str) -> str:
-    """Return the canonical ReportStore logical location for an artifact's auto report."""
-    return f"/auto/{artifact_type}/{artifact_name}"
+    """Return the canonical ReportStore logical location for an artifact's auto report.
+
+    Follows ``/<artifact_type>/<artifact_name>/auto/<report_name>``:
+      - ``/data_sources/<name>/auto/data_quality``
+      - ``/feature_sets/<name>/auto/data_quality``
+      - ``/models/<name>/auto/model_performance``
+    """
+    report_name = _AUTO_REPORT_NAMES.get(artifact_type, "report")
+    return f"/{artifact_type}/{artifact_name}/auto/{report_name}"
 
 
 def _fmt_timestamp(value: datetime) -> str:
@@ -640,7 +654,8 @@ def publish_auto_report(
         readiness (bool): Run ``model_readiness`` when target + features/SMILES exist (Defaults to True).
 
     Returns:
-        Optional[str]: Normalized ReportStore location (e.g. ``"/auto/models/abalone_regression"``), or None.
+        Optional[str]: Normalized ReportStore location (e.g. ``"/models/abalone_regression/auto/model_performance"``),
+            or None.
     """
     type_slug, display_type = artifact_type_info(artifact)
     report = build_auto_report(artifact, generated_at=generated_at, key=key, target=target, readiness=readiness)

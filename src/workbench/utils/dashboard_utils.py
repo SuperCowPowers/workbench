@@ -54,10 +54,10 @@ def report_dashboard_url(location: str) -> Optional[str]:
     """Build a full Dashboard URL for a ReportStore logical location.
 
     Args:
-        location (str): Logical ReportStore path (e.g. ``"/auto/feature_sets/aqsol_features"``).
+        location (str): Logical ReportStore path (e.g. ``"/feature_sets/aqsol_features/auto/data_quality"``).
 
     Returns:
-        Optional[str]: Full URL (e.g. ``"https://.../report/auto/feature_sets/aqsol_features"``),
+        Optional[str]: Full URL (e.g. ``"https://.../report/feature_sets/aqsol_features/auto/data_quality"``),
             or None if ``DASHBOARD_URL`` is unset.
     """
     base = dashboard_url()

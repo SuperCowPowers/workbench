@@ -21,39 +21,53 @@ print(out_pdf, "| exists already?", os.path.exists(out_pdf))
 `report.save` refuses to replace a file without `overwrite=True`. On success, give the user the
 full path and size. Save the script that built the report next to it, under the same name.
 
+## ReportStore Naming Convention
+
+Standard artifact-first layout (so `report_store.list(prefix="/models/<name>")` lists every report for an artifact):
+
+- **Auto reports** (Workbench-owned, never overwrite with custom reports):
+  - `/data_sources/<name>/auto/data_quality`
+  - `/feature_sets/<name>/auto/data_quality`
+  - `/models/<name>/auto/model_performance`
+- **Artifact-specific custom reports**:
+  - `/<artifact_type>/<artifact_name>/custom/<report_name>`
+  - e.g. `/models/percent-f-mouse-po-reg-chemprop-1-dt/custom/percent_f_dose_feature_report`
+  - e.g. `/feature_sets/percent_f_mouse_po_cmpd_f1/custom/percent_f_model_readiness`
+- **Multi-artifact / shared project reports** (linked to several artifacts via `add_report()`):
+  - `/shared/<topic>/<report_name>` (e.g. `/shared/percent_f_model/percent_f_data_quality`)
+
 ## Publishing a Custom Report to an Artifact
 
 When a user asks to **publish** or **attach** a custom report to an artifact (e.g. *"publish report xyz to model abc"*), follow a simple **two-step process**:
 
 1. **Step 1 — Make sure the report is in `ReportStore`**
-   - Check `store.list()` first in case the report is already uploaded.
+   - Check `report_store.list()` first in case the report is already uploaded.
    - Otherwise find the source: check the user's REPL namespace for a `Report` object, or search `BOSCO_REPORT_DIR` recursively (`Path(report_dir).rglob("*.pdf")`), since report repos organize reports in per-topic subdirectories (e.g. `percent_f_model/percent_f_mouse_model.pdf`).
-   - Pick a clean logical path mirroring the repo folder (e.g. `/custom/percent_f_model/percent_f_mouse_model` or `/<folder>/<stem>` — never overwrite `/auto/...`). Check `store.check(loc)` first; if it already exists, confirm before overwriting (per Safety).
-   - Upload with `loc = store.upsert(loc, source)` (accepts a `Report`, local `.pdf` path, or `bytes`).
+   - Use `/<artifact_type>/<artifact_name>/custom/<report_name>` for a single-artifact report, or `/shared/<topic>/<report_name>` if the report will be linked across multiple artifacts (never overwrite `.../auto/...`). Check `report_store.check(loc)` first; if it already exists, confirm before overwriting (per Safety).
+   - Upload with `loc = report_store.upsert(loc, source)` (accepts a `Report`, local `.pdf` path, or `bytes`).
 2. **Step 2 — Associate the link with the artifact**
    - Verify the target artifact (`DataSource`, `FeatureSet`, `Model`, or `Endpoint`) exists, then attach via `artifact.add_report(loc)`.
-   - The link appears automatically under **Reports** on that artifact's Dashboard details panel (labeled by the basename, e.g. `percent_f_mouse_model`), and the same stored report can be linked to multiple artifacts without re-uploading.
+   - The link appears automatically under **Reports** on that artifact's Dashboard details panel (labeled by the basename, e.g. `percent_f_dose_feature_report`).
 
 ```python
 from pathlib import Path
-from workbench.api import DataSource, FeatureSet, Model, Endpoint, ReportStore
+from workbench.api import DataSource, FeatureSet, Model, Endpoint
 from workbench.utils.config_manager import ConfigManager
 from workbench.utils.dashboard_utils import report_url
 
-store = ReportStore()
-
-# Step 1: find the PDF (in ReportStore or recursively under BOSCO_REPORT_DIR) and ensure it is stored
+# Step 1: find the PDF (in report_store or recursively under BOSCO_REPORT_DIR) and ensure it is stored
 report_dir = ConfigManager().get_config("BOSCO_REPORT_DIR")
 matches = sorted(Path(report_dir).rglob("*xyz*.pdf")) if report_dir else []
 pdf_path = matches[0]  # confirm with the user if multiple matches
-rel = pdf_path.relative_to(report_dir).with_suffix("")
-loc = f"/custom/{rel.as_posix()}"                                # e.g. /custom/percent_f_model/percent_f_mouse_model
-if not store.check(loc):                                         # if True, confirm before overwriting
-    loc = store.upsert(loc, pdf_path)                            # accepts Report, PDF path, or bytes
 
-# Step 2: associate the ReportStore link with the artifact
 model = Model("abc")
 assert model.exists(), "Check exact artifact name before linking"
+
+loc = f"/models/{model.name}/custom/{pdf_path.stem}"             # or /shared/<topic>/<stem> if multi-artifact
+if not report_store.check(loc):                                  # if True, confirm before overwriting
+    loc = report_store.upsert(loc, pdf_path)                     # accepts Report, PDF path, or bytes
+
+# Step 2: associate the ReportStore link with the artifact
 model.add_report(loc)
 
 print("Published:", loc)
@@ -64,30 +78,31 @@ print("Dashboard link:", report_url(loc))                        # None if WORKB
 Managing links:
 - **Inspect links**: `artifact.get_reports()`
 - **Unlink from one artifact** (keeps the PDF in `ReportStore`): `artifact.remove_report(loc)`
-- **Delete PDF from `ReportStore`** (confirm first — irreversible): `store.delete(loc)`
+- **Delete PDF from `ReportStore`** (confirm first — irreversible): `report_store.delete(loc)`
 
 ## ReportStore and Auto Reports
 
-`ReportStore` mirrors `DFStore` (rooted under `s3://<WORKBENCH_BUCKET>/reports/`):
+`ReportStore` mirrors `DFStore` (rooted under `s3://<WORKBENCH_BUCKET>/reports/`). Both `ReportStore`
+and a ready-to-use `report_store` instance are pre-loaded in the REPL, and `show()` opens any PDF
+cross-platform (macOS, Windows, Linux):
 
 ```python
-from workbench.api import ReportStore
+pdf = report_store.get("/data_sources/f_percent_assay_processed_ds_raw/auto/data_quality")
+show(pdf)                                                # accepts PDF bytes, local .pdf path, or Report
 
-store = ReportStore()
-store.list(prefix="/custom")
-store.summary(prefix="/auto")
-pdf_bytes = store.get(loc)                               # or dest_path="/tmp/cmax_model.pdf"
-url = store.presigned_url(loc, expires_in=3600)          # time-limited S3 share link
+report_store.list(prefix="/models/abc")                  # all auto + custom reports for model abc
+report_store.summary(prefix="/models")
+url = report_store.presigned_url(loc, expires_in=3600)   # time-limited S3 share link
 ```
 
 - **Auto Reports** run automatically on `onboard()` (and can be refreshed via
   `artifact.generate_auto_report()`):
-  - `DataSource` & `FeatureSet` -> **Auto Data Quality** (`/auto/data_sources/<name>`,
-    `/auto/feature_sets/<name>`), pulling up to 100k rows and auto-resolving a regression target
-    from `workbench_target` or downstream models to include Model Readiness.
-  - `Model` -> **Auto Model Performance** (`/auto/models/<name>`), from `default_inference_run()`
-    -> `"validation"` -> `"training"`, including High-Residual & Neighborhood (HTG) analysis when
-    SMILES or numeric features are present.
+  - `DataSource` & `FeatureSet` -> **Auto Data Quality** (`/data_sources/<name>/auto/data_quality`,
+    `/feature_sets/<name>/auto/data_quality`), pulling up to 100k rows and auto-resolving a regression
+    target from `workbench_target` or downstream models to include Model Readiness.
+  - `Model` -> **Auto Model Performance** (`/models/<name>/auto/model_performance`), from
+    `default_inference_run()` -> `"validation"` -> `"training"`, including High-Residual &
+    Neighborhood (HTG) analysis when SMILES or numeric features are present.
   - `Endpoint` -> no auto report (supports attaching custom reports via `add_report()`).
 - **Page 1 Input provenance (`InputInfo`)**: pass `input_info=InputInfo(...)` to `Report(...)`
   to show an Input summary box on Page 1 with an optional clickable PDF link to the upstream

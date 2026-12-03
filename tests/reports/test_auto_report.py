@@ -262,7 +262,10 @@ def test_artifact_type_info_and_locations():
     assert artifact_type_info(EndpointStub("ep1")) == ("endpoints", "Endpoint")
     assert artifact_type_info(_StubArtifact("custom")) == ("_stubartifacts", "_StubArtifact")
 
-    assert auto_report_location("models", "cmax_xgb") == "/auto/models/cmax_xgb"
+    assert auto_report_location("data_sources", "aqsol_data") == "/data_sources/aqsol_data/auto/data_quality"
+    assert auto_report_location("feature_sets", "aqsol_features") == "/feature_sets/aqsol_features/auto/data_quality"
+    assert auto_report_location("models", "cmax_xgb") == "/models/cmax_xgb/auto/model_performance"
+    assert auto_report_location("other", "foo") == "/other/foo/auto/report"
 
 
 @pytest.mark.parametrize(("cls", "name"), [(DataSourceStub, "aqsol_data"), (FeatureSetStub, "aqsol_features")])
@@ -351,19 +354,19 @@ def test_publish_auto_report_stores_pdf_and_registers_on_artifact():
     model = ModelStub(
         "cmax_xgb",
         preds={"full_cross_fold": _sample_pred_df()},
-        meta={"workbench_status": "ready", "workbench_reports": ["/harmony/cmax/cmax_model"]},
+        meta={"workbench_status": "ready", "workbench_reports": ["/models/cmax_xgb/custom/cmax_model"]},
     )
 
     loc = publish_auto_report(
         model, report_store=store, generated_at=datetime(2026, 12, 2, 20, 0, 0, tzinfo=timezone.utc)
     )
-    assert loc == "/auto/models/cmax_xgb"
+    assert loc == "/models/cmax_xgb/auto/model_performance"
     assert store.check(loc)
 
     # Linked alongside existing custom reports, without duplicating on repeat run
-    assert model.get_reports() == ["/harmony/cmax/cmax_model", "/auto/models/cmax_xgb"]
+    assert model.get_reports() == ["/models/cmax_xgb/custom/cmax_model", "/models/cmax_xgb/auto/model_performance"]
     publish_auto_report(model, report_store=store)
-    assert model.get_reports() == ["/harmony/cmax/cmax_model", "/auto/models/cmax_xgb"]
+    assert model.get_reports() == ["/models/cmax_xgb/custom/cmax_model", "/models/cmax_xgb/auto/model_performance"]
 
     meta = store.metadata(loc)
     assert meta["metadata"]["kind"] == "auto"
@@ -394,7 +397,9 @@ def test_input_provenance_panel_and_pdf_hyperlinks(monkeypatch, tmp_path):
     rep_m = build_auto_report(model_fs)
     pdf_m = tmp_path / "model_fs.pdf"
     assert rep_m.save(pdf_m, publish=False) == CLEAN
-    assert _pdf_uris(pdf_m.read_bytes()) == ["https://workbench-dashboard.com/report/auto/feature_sets/aqsol_features"]
+    assert _pdf_uris(pdf_m.read_bytes()) == [
+        "https://workbench-dashboard.com/report/feature_sets/aqsol_features/auto/data_quality"
+    ]
     assert "Open Auto Data Quality" in _pdf_text(pdf_m.read_bytes())
 
     # 2. Model with DataFrame input -> metadata only, no external URI
@@ -418,7 +423,9 @@ def test_input_provenance_panel_and_pdf_hyperlinks(monkeypatch, tmp_path):
     rep_fs = build_auto_report(fs_ds)
     pdf_fs = tmp_path / "fs_ds.pdf"
     assert rep_fs.save(pdf_fs, publish=False) == CLEAN
-    assert _pdf_uris(pdf_fs.read_bytes()) == ["https://workbench-dashboard.com/report/auto/data_sources/aqsol_data"]
+    assert _pdf_uris(pdf_fs.read_bytes()) == [
+        "https://workbench-dashboard.com/report/data_sources/aqsol_data/auto/data_quality"
+    ]
 
     # 4. DataSource with long S3 URI input -> pulls full DataFrame (not tiny sample), shows df.info()-style lines
     s3_uri = "s3://sandbox-sageworks-artifacts/incoming-data/pharmacokinetics/aqsol_curated_v2.parquet"

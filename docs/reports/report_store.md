@@ -2,13 +2,19 @@
 
 `ReportStore` is the S3-backed PDF store for Workbench, mirroring `DFStore` (`upsert`/`put`, `get`, `list`, `summary`, `details`, `check`, `delete`, `delete_recursive`).
 
-## Storage Layout
+## Storage Layout & Naming Convention
 
-All reports live under the `reports/` prefix inside your configured `WORKBENCH_BUCKET`:
+All reports live under the `reports/` prefix inside your configured `WORKBENCH_BUCKET`, organized artifact-first so `store.list(prefix="/models/<name>")` lists every auto and custom report for that artifact:
 
-- Logical locations omit the `.pdf` extension (trailing `.pdf` is stripped automatically if passed):
-  - `/auto/data_sources/aqsol_data` -> `s3://<WORKBENCH_BUCKET>/reports/auto/data_sources/aqsol_data.pdf`
-  - `/harmony/cmax/cmax_model` -> `s3://<WORKBENCH_BUCKET>/reports/harmony/cmax/cmax_model.pdf`
+- **Auto reports**: `/<artifact_type>/<artifact_name>/auto/<report_name>`
+  - `/data_sources/aqsol_data/auto/data_quality` -> `s3://<WORKBENCH_BUCKET>/reports/data_sources/aqsol_data/auto/data_quality.pdf`
+  - `/feature_sets/aqsol_features/auto/data_quality`
+  - `/models/aqsol-regression/auto/model_performance`
+- **Artifact custom reports**: `/<artifact_type>/<artifact_name>/custom/<report_name>`
+  - `/models/aqsol-regression/custom/cmax_model` -> `s3://<WORKBENCH_BUCKET>/reports/models/aqsol-regression/custom/cmax_model.pdf`
+- **Shared / multi-artifact reports**: `/shared/<topic>/<report_name>`
+  - `/shared/percent_f_model/percent_f_data_quality`
+- Logical locations omit the `.pdf` extension (trailing `.pdf` is stripped automatically if passed).
 - Objects are uploaded with `ContentType="application/pdf"` and `ContentDisposition="inline"`, plus optional ASCII-sanitized S3 `Metadata` (`title`, `summary`, `author`, `artifact`, etc.).
 
 ## Storing Reports
@@ -72,16 +78,19 @@ model = Model("aqsol-regression")
 
 # Inspect current links
 model.get_reports()
-# ['/auto/models/aqsol-regression']
+# ['/models/aqsol-regression/auto/model_performance']
 
 # Attach a custom report (deduplicated, normalized)
-model.add_report("/harmony/cmax/cmax_model")
+model.add_report("/models/aqsol-regression/custom/cmax_model")
 
 # Remove a link (does not delete the PDF from ReportStore)
-model.remove_report("/harmony/cmax/cmax_model")
+model.remove_report("/models/aqsol-regression/custom/cmax_model")
 
 # Replace the full list
-model.set_reports(["/auto/models/aqsol-regression", "/harmony/cmax/cmax_model"])
+model.set_reports([
+    "/models/aqsol-regression/auto/model_performance",
+    "/models/aqsol-regression/custom/cmax_model",
+])
 ```
 
 Any report linked on an artifact automatically appears as a clickable PDF link in the Workbench Dashboard's details panel for that artifact.

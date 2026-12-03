@@ -312,3 +312,47 @@ def test_delete_and_delete_recursive(store, fake_s3):
     for bad in ("", "/", "   ", "/../foo"):
         with pytest.raises(ValueError):
             store.delete_recursive(bad)
+
+
+def test_show_pdf_and_repl_show_cross_platform(monkeypatch, tmp_path):
+    from workbench.utils import repl_utils
+
+    launched = []
+
+    # macOS -> open
+    monkeypatch.setattr(repl_utils.sys, "platform", "darwin")
+    monkeypatch.setattr(repl_utils.subprocess, "Popen", lambda cmd: launched.append(("popen", cmd)))
+    p1 = repl_utils.show(SAMPLE_PDF)
+    assert p1.is_file() and p1.read_bytes() == SAMPLE_PDF
+    assert launched[-1] == ("popen", ["open", str(p1.resolve())])
+    p1.unlink(missing_ok=True)
+
+    # Windows -> os.startfile
+    monkeypatch.setattr(repl_utils.sys, "platform", "win32")
+    monkeypatch.setattr(repl_utils.os, "startfile", lambda p: launched.append(("startfile", p)), raising=False)
+    pdf_file = tmp_path / "demo.pdf"
+    pdf_file.write_bytes(SAMPLE_PDF)
+    p2 = repl_utils.show(str(pdf_file))
+    assert p2 == pdf_file
+    assert launched[-1] == ("startfile", str(pdf_file.resolve()))
+
+    # Linux with xdg-open -> xdg-open
+    monkeypatch.setattr(repl_utils.sys, "platform", "linux")
+    monkeypatch.setattr(repl_utils.shutil, "which", lambda name: "/usr/bin/xdg-open" if name == "xdg-open" else None)
+    p3 = repl_utils.show(pdf_file)
+    assert p3 == pdf_file
+    assert launched[-1] == ("popen", ["xdg-open", str(pdf_file.resolve())])
+
+    # Linux without xdg-open -> webbrowser.open(file://...)
+    monkeypatch.setattr(repl_utils.shutil, "which", lambda name: None)
+    monkeypatch.setattr(repl_utils.webbrowser, "open", lambda uri: launched.append(("browser", uri)))
+    repl_utils.show(pdf_file)
+    assert launched[-1] == ("browser", pdf_file.resolve().as_uri())
+
+    # SMILES string still routes to vis.show
+    from workbench.utils.chem_utils import vis
+
+    mol_calls = []
+    monkeypatch.setattr(vis, "show", lambda *a, **kw: mol_calls.append((a, kw)))
+    repl_utils.show("CCO", "ethanol")
+    assert mol_calls == [(("CCO", "ethanol"), {})]

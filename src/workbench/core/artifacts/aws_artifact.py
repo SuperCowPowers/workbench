@@ -217,7 +217,8 @@ class AWSArtifact(Artifact):
             **kwargs (dict): Optional overrides forwarded to ``publish_auto_report`` (e.g. ``target``, ``key``).
 
         Returns:
-            Union[str, None]: Normalized ReportStore location (e.g. ``"/auto/models/<name>"``), or None.
+            Union[str, None]: Normalized ReportStore location (e.g. ``"/models/<name>/auto/model_performance"``),
+                or None.
         """
         if self.aws_account_clamp.read_only:
             self.log.info("Cannot generate auto report with ReadOnly Permissions...")

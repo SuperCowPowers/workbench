@@ -1,9 +1,15 @@
 """Repl utilities for Workbench"""
 
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import threading
 import itertools
 import time
 import sys
+import webbrowser
 
 # The color palette, cprint, and markdown rendering live in color_utils (the one
 # place colors are defined). Re-exported here for the many `repl_utils` importers.
@@ -157,6 +163,78 @@ class Spinner:
         self.clear = clear
         self.done = True
         self.thread.join()  # Ensure the spinner thread is fully stopped
+
+
+def _open_path_cross_platform(path: Path) -> None:
+    """Open a local file with the OS default viewer without blocking (macOS, Windows, Linux)."""
+    resolved = path.resolve()
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(resolved)])
+            return
+        if sys.platform == "win32":
+            os.startfile(str(resolved))  # type: ignore[attr-defined]
+            return
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", str(resolved)])
+            return
+    except Exception:
+        pass
+    webbrowser.open(resolved.as_uri())
+
+
+def show_pdf(pdf) -> Path:
+    """Open a PDF in the platform's default viewer (macOS, Windows, Linux).
+
+    Accepts raw PDF bytes (e.g. from ``report_store.get(...)``), a local ``.pdf`` path
+    (``str`` or ``Path``), or a :class:`workbench.reports.Report` instance.
+
+    Args:
+        pdf: PDF bytes, local ``.pdf`` file path, or ``Report`` object.
+
+    Returns:
+        Path: Path to the opened PDF file.
+    """
+    if isinstance(pdf, (bytes, bytearray)):
+        if not bytes(pdf).startswith(b"%PDF"):
+            raise ValueError("Expected PDF bytes starting with b'%PDF'.")
+        with tempfile.NamedTemporaryFile(prefix="workbench_report_", suffix=".pdf", delete=False) as tmp:
+            tmp.write(pdf)
+            path = Path(tmp.name)
+    elif hasattr(pdf, "save") and hasattr(pdf, "pages"):
+        slug = getattr(pdf, "name", None) or "workbench_report"
+        with tempfile.NamedTemporaryFile(prefix=f"{slug}_", suffix=".pdf", delete=False) as tmp:
+            path = Path(tmp.name)
+        pdf.save(path, overwrite=True, publish=False)
+    elif isinstance(pdf, (str, Path)):
+        path = Path(pdf).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"PDF file not found: {path}")
+    else:
+        raise TypeError(f"Unsupported PDF input type: {type(pdf).__name__}")
+
+    _open_path_cross_platform(path)
+    return path
+
+
+def show(item, *args, **kwargs):
+    """Display a PDF report or a 2D molecule structure in the REPL.
+
+    - PDF bytes (e.g. ``report_store.get(...)``), a local ``.pdf`` path, or a
+      ``workbench.reports.Report`` -> opens in the OS PDF viewer via :func:`show_pdf`.
+    - Otherwise (SMILES string) -> renders the 2D molecule via ``vis.show``.
+    """
+    if (
+        isinstance(item, (bytes, bytearray))
+        or isinstance(item, Path)
+        or (hasattr(item, "save") and hasattr(item, "pages"))
+        or (isinstance(item, str) and item.lower().endswith(".pdf") and Path(item).expanduser().is_file())
+    ):
+        return show_pdf(item)
+
+    from workbench.utils.chem_utils import vis
+
+    return vis.show(item, *args, **kwargs)
 
 
 if __name__ == "__main__":

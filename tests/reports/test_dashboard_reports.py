@@ -138,21 +138,33 @@ def test_report_display_label_and_markdown_rendering():
     assert reports_to_markdown(None) == ""
     assert reports_to_markdown([]) == ""
 
+    # Canonical Option 2 paths
+    assert report_display_label("/data_sources/aqsol_data/auto/data_quality") == "Auto Data Quality"
+    assert report_display_label("/feature_sets/aqsol_features/auto/data_quality") == "Auto Data Quality"
+    assert report_display_label("/models/cmax_xgb/auto/model_performance") == "Auto Model Performance"
+    assert report_display_label("/models/cmax_xgb/auto/report") == "Auto Report"
+    assert report_display_label("/models/cmax_xgb/custom/cmax_model") == "cmax_model"
+    assert report_display_label("/shared/percent_f_model/percent_f_data_quality") == "percent_f_data_quality"
+
+    # Legacy /auto/... paths still render cleanly
     assert report_display_label("/auto/data_sources/aqsol_data") == "Auto Data Quality"
     assert report_display_label("/auto/feature_sets/aqsol_features") == "Auto Data Quality"
     assert report_display_label("/auto/models/cmax_xgb") == "Auto Model Performance"
     assert report_display_label("/auto/other/foo") == "Auto Report"
     assert report_display_label("/harmony/cmax/cmax_model") == "cmax_model"
 
-    # Disambiguate colliding basenames with parent segment
-    colliding = ["/harmony/v1/summary", "/harmony/v2/summary"]
-    assert report_display_label("/harmony/v1/summary", colliding) == "v1 / summary"
-    assert report_display_label("/harmony/v2/summary", colliding) == "v2 / summary"
+    # Disambiguate colliding basenames (skipping literal "custom" folder)
+    colliding = ["/models/m1/custom/summary", "/models/m2/custom/summary"]
+    assert report_display_label("/models/m1/custom/summary", colliding) == "m1 / summary"
+    assert report_display_label("/models/m2/custom/summary", colliding) == "m2 / summary"
 
-    md = reports_to_markdown(["/auto/models/cmax_xgb", "/harmony/cmax/cmax_model.pdf"])
+    md = reports_to_markdown(["/models/cmax_xgb/auto/model_performance", "/models/cmax_xgb/custom/cmax_model.pdf"])
     assert "**Reports:**" in md
-    assert '[Auto Model Performance](/report/auto/models/cmax_xgb "/auto/models/cmax_xgb")' in md
-    assert '[cmax_model](/report/harmony/cmax/cmax_model "/harmony/cmax/cmax_model")' in md
+    assert (
+        "[Auto Model Performance](/report/models/cmax_xgb/auto/model_performance "
+        '"/models/cmax_xgb/auto/model_performance")'
+    ) in md
+    assert '[cmax_model](/report/models/cmax_xgb/custom/cmax_model "/models/cmax_xgb/custom/cmax_model")' in md
 
     # Special characters in paths are URL-encoded and brackets in labels escaped
     tricky = reports_to_markdown(["/custom/my [v1] (draft)"])

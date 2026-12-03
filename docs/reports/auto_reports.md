@@ -6,9 +6,9 @@ Workbench automatically generates and links a tailored PDF report whenever a `Da
 
 | Artifact | Auto Report | ReportStore Path | Backing Analysis |
 |---|---|---|---|
-| **DataSource** | `Auto Data Quality` | `/auto/data_sources/<name>` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows) |
-| **FeatureSet** | `Auto Data Quality` | `/auto/feature_sets/<name>` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows, AWS internal columns stripped) |
-| **Model** | `Auto Model Performance` | `/auto/models/<name>` | `sections.performance()` for regressors; metrics & confusion matrix for classifiers |
+| **DataSource** | `Auto Data Quality` | `/data_sources/<name>/auto/data_quality` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows) |
+| **FeatureSet** | `Auto Data Quality` | `/feature_sets/<name>/auto/data_quality` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows, AWS internal columns stripped) |
+| **Model** | `Auto Model Performance` | `/models/<name>/auto/model_performance` | `sections.performance()` for regressors; metrics & confusion matrix for classifiers |
 | **Endpoint** | *(none for now)* | — | Endpoints still support attaching custom reports via `endpoint.add_report(...)` |
 
 ## Target Resolution for Auto Data Quality
@@ -53,22 +53,22 @@ DataSource("my_new_data").generate_auto_report(target="log_cmax", key="compound_
 
 - **Onboard**: `DataSource.onboard()`, `FeatureSet.onboard()`, and `Model.onboard_with_args()` generate the auto report, publish its PDF to `ReportStore` and backing frames to `DFStore` (`/reports/auto_<type>_<name>/...`), link it in `workbench_reports`, and notify `CachedMeta` so the Dashboard picks it up immediately.
 - **Model Copy**: `workbench_reports` is excluded from `Model.copy()` so copied models do not inherit the source model's auto report.
-- **Delete**: `managed_delete()` cleans up the artifact's owned `/auto/<type>/<name>` PDF and its `/reports/auto_<type>_<name>` `DFStore` frames, while leaving any shared/custom reports untouched.
+- **Delete**: `managed_delete()` cleans up the artifact's owned `/<type>/<name>/auto/<report>` PDF and its `/reports/auto_<type>_<name>` `DFStore` frames, while leaving `/<type>/<name>/custom/*` and `/shared/*` reports untouched.
 
 ## Dashboard Display
 
 The Workbench Dashboard registers `GET /report/<path:location>` on its Flask server (streaming PDFs inline with `Content-Type: application/pdf`, or as a download with `?download=1`). All four artifact detail panels (`DataDetails`, `ModelSummary`, `EndpointDetails`) automatically render linked reports as clickable PDF links that open in a new tab:
 
-- `/auto/data_sources/*` and `/auto/feature_sets/*` display as **Auto Data Quality**
-- `/auto/models/*` displays as **Auto Model Performance**
-- Custom reports display by their basename (disambiguated with `<parent> / <name>` if two linked reports share a basename)
+- `/<type>/<name>/auto/data_quality` displays as **Auto Data Quality**
+- `/<type>/<name>/auto/model_performance` displays as **Auto Model Performance**
+- Custom & shared reports display by their basename (disambiguated with `<scope> / <name>` if two linked reports share a basename)
 
 ## Page 1 Input Provenance & Linked Upstream Reports
 
 Every auto report includes a compact **Input** callout on Page 1 showing where the artifact came from and linking directly up the lineage chain:
 
-- **Models**: when `get_input()` names a `FeatureSet`, Page 1 shows its metadata and a clickable **Open Auto Data Quality** button linking straight to that FeatureSet's Auto Report (`/report/auto/feature_sets/<name>`). If trained directly from a DataFrame, it shows compact DataFrame metadata instead.
-- **FeatureSets**: when `get_input()` names a `DataSource`, Page 1 shows its metadata and a clickable **Open Auto Data Quality** button linking to that DataSource's Auto Report (`/report/auto/data_sources/<name>`). If built from a DataFrame, it shows compact DataFrame metadata.
+- **Models**: when `get_input()` names a `FeatureSet`, Page 1 shows its metadata and a clickable **Open Auto Data Quality** button linking straight to that FeatureSet's Auto Report (`/report/feature_sets/<name>/auto/data_quality`). If trained directly from a DataFrame, it shows compact DataFrame metadata instead.
+- **FeatureSets**: when `get_input()` names a `DataSource`, Page 1 shows its metadata and a clickable **Open Auto Data Quality** button linking to that DataSource's Auto Report (`/report/data_sources/<name>/auto/data_quality`). If built from a DataFrame, it shows compact DataFrame metadata.
 - **DataSources**: shows compact provenance metadata for the backing S3 file URI or Pandas DataFrame.
 
 Links are stamped with your configured `DASHBOARD_URL` so downloaded/shared PDFs work anywhere, and the Dashboard's `/report/...` route automatically rewrites them to the active host during local development (e.g., `http://localhost:8000`).
