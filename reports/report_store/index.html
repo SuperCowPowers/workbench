@@ -1006,10 +1006,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#storage-layout" class="md-nav__link">
+  <a href="#storage-layout-naming-convention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Storage Layout
+        Storage Layout &amp; Naming Convention
       
     </span>
   </a>
@@ -5611,10 +5611,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#storage-layout" class="md-nav__link">
+  <a href="#storage-layout-naming-convention" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Storage Layout
+        Storage Layout &amp; Naming Convention
       
     </span>
   </a>
@@ -5673,12 +5673,18 @@
 
 <h1 id="report-store">Report Store</h1>
 <p><code>ReportStore</code> is the S3-backed PDF store for Workbench, mirroring <code>DFStore</code> (<code>upsert</code>/<code>put</code>, <code>get</code>, <code>list</code>, <code>summary</code>, <code>details</code>, <code>check</code>, <code>delete</code>, <code>delete_recursive</code>).</p>
-<h2 id="storage-layout">Storage Layout</h2>
-<p>All reports live under the <code>reports/</code> prefix inside your configured <code>WORKBENCH_BUCKET</code>:</p>
+<h2 id="storage-layout-naming-convention">Storage Layout &amp; Naming Convention</h2>
+<p>All reports live under the <code>reports/</code> prefix inside your configured <code>WORKBENCH_BUCKET</code>, organized artifact-first so <code>store.list(prefix="/models/&lt;name&gt;")</code> lists every auto and custom report for that artifact:</p>
 <ul>
-<li>Logical locations omit the <code>.pdf</code> extension (trailing <code>.pdf</code> is stripped automatically if passed):</li>
-<li><code>/auto/data_sources/aqsol_data</code> -&gt; <code>s3://&lt;WORKBENCH_BUCKET&gt;/reports/auto/data_sources/aqsol_data.pdf</code></li>
-<li><code>/harmony/cmax/cmax_model</code> -&gt; <code>s3://&lt;WORKBENCH_BUCKET&gt;/reports/harmony/cmax/cmax_model.pdf</code></li>
+<li><strong>Auto reports</strong>: <code>/&lt;artifact_type&gt;/&lt;artifact_name&gt;/auto/&lt;report_name&gt;</code></li>
+<li><code>/data_sources/aqsol_data/auto/data_quality</code> -&gt; <code>s3://&lt;WORKBENCH_BUCKET&gt;/reports/data_sources/aqsol_data/auto/data_quality.pdf</code></li>
+<li><code>/feature_sets/aqsol_features/auto/data_quality</code></li>
+<li><code>/models/aqsol-regression/auto/model_performance</code></li>
+<li><strong>Artifact custom reports</strong>: <code>/&lt;artifact_type&gt;/&lt;artifact_name&gt;/custom/&lt;report_name&gt;</code></li>
+<li><code>/models/aqsol-regression/custom/cmax_model</code> -&gt; <code>s3://&lt;WORKBENCH_BUCKET&gt;/reports/models/aqsol-regression/custom/cmax_model.pdf</code></li>
+<li><strong>Shared / multi-artifact reports</strong>: <code>/shared/&lt;topic&gt;/&lt;report_name&gt;</code></li>
+<li><code>/shared/percent_f_model/percent_f_data_quality</code></li>
+<li>Logical locations omit the <code>.pdf</code> extension (trailing <code>.pdf</code> is stripped automatically if passed).</li>
 <li>Objects are uploaded with <code>ContentType="application/pdf"</code> and <code>ContentDisposition="inline"</code>, plus optional ASCII-sanitized S3 <code>Metadata</code> (<code>title</code>, <code>summary</code>, <code>author</code>, <code>artifact</code>, etc.).</li>
 </ul>
 <h2 id="storing-reports">Storing Reports</h2>
@@ -5733,16 +5739,19 @@
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="c1"># Inspect current links</span>
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="n">model</span><span class="o">.</span><span class="n">get_reports</span><span class="p">()</span>
-</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="c1"># ['/auto/models/aqsol-regression']</span>
+</span><span id="__span-2-7"><a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="c1"># ['/models/aqsol-regression/auto/model_performance']</span>
 </span><span id="__span-2-8"><a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>
 </span><span id="__span-2-9"><a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="c1"># Attach a custom report (deduplicated, normalized)</span>
-</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="n">model</span><span class="o">.</span><span class="n">add_report</span><span class="p">(</span><span class="s2">"/harmony/cmax/cmax_model"</span><span class="p">)</span>
+</span><span id="__span-2-10"><a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a><span class="n">model</span><span class="o">.</span><span class="n">add_report</span><span class="p">(</span><span class="s2">"/models/aqsol-regression/custom/cmax_model"</span><span class="p">)</span>
 </span><span id="__span-2-11"><a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>
 </span><span id="__span-2-12"><a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a><span class="c1"># Remove a link (does not delete the PDF from ReportStore)</span>
-</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="n">model</span><span class="o">.</span><span class="n">remove_report</span><span class="p">(</span><span class="s2">"/harmony/cmax/cmax_model"</span><span class="p">)</span>
+</span><span id="__span-2-13"><a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a><span class="n">model</span><span class="o">.</span><span class="n">remove_report</span><span class="p">(</span><span class="s2">"/models/aqsol-regression/custom/cmax_model"</span><span class="p">)</span>
 </span><span id="__span-2-14"><a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>
 </span><span id="__span-2-15"><a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a><span class="c1"># Replace the full list</span>
-</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="n">model</span><span class="o">.</span><span class="n">set_reports</span><span class="p">([</span><span class="s2">"/auto/models/aqsol-regression"</span><span class="p">,</span> <span class="s2">"/harmony/cmax/cmax_model"</span><span class="p">])</span>
+</span><span id="__span-2-16"><a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a><span class="n">model</span><span class="o">.</span><span class="n">set_reports</span><span class="p">([</span>
+</span><span id="__span-2-17"><a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>    <span class="s2">"/models/aqsol-regression/auto/model_performance"</span><span class="p">,</span>
+</span><span id="__span-2-18"><a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>    <span class="s2">"/models/aqsol-regression/custom/cmax_model"</span><span class="p">,</span>
+</span><span id="__span-2-19"><a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a><span class="p">])</span>
 </span></code></pre></div>
 <p>Any report linked on an artifact automatically appears as a clickable PDF link in the Workbench Dashboard's details panel for that artifact.</p>
 <div class="admonition note">

@@ -5753,19 +5753,19 @@
 <tr>
 <td><strong>DataSource</strong></td>
 <td><code>Auto Data Quality</code></td>
-<td><code>/auto/data_sources/&lt;name&gt;</code></td>
+<td><code>/data_sources/&lt;name&gt;/auto/data_quality</code></td>
 <td><code>data_quality()</code> + <code>sections.data_quality()</code> on <code>pull_dataframe()</code> (up to 100,000 rows)</td>
 </tr>
 <tr>
 <td><strong>FeatureSet</strong></td>
 <td><code>Auto Data Quality</code></td>
-<td><code>/auto/feature_sets/&lt;name&gt;</code></td>
+<td><code>/feature_sets/&lt;name&gt;/auto/data_quality</code></td>
 <td><code>data_quality()</code> + <code>sections.data_quality()</code> on <code>pull_dataframe()</code> (up to 100,000 rows, AWS internal columns stripped)</td>
 </tr>
 <tr>
 <td><strong>Model</strong></td>
 <td><code>Auto Model Performance</code></td>
-<td><code>/auto/models/&lt;name&gt;</code></td>
+<td><code>/models/&lt;name&gt;/auto/model_performance</code></td>
 <td><code>sections.performance()</code> for regressors; metrics &amp; confusion matrix for classifiers</td>
 </tr>
 <tr>
@@ -5809,20 +5809,20 @@
 <ul>
 <li><strong>Onboard</strong>: <code>DataSource.onboard()</code>, <code>FeatureSet.onboard()</code>, and <code>Model.onboard_with_args()</code> generate the auto report, publish its PDF to <code>ReportStore</code> and backing frames to <code>DFStore</code> (<code>/reports/auto_&lt;type&gt;_&lt;name&gt;/...</code>), link it in <code>workbench_reports</code>, and notify <code>CachedMeta</code> so the Dashboard picks it up immediately.</li>
 <li><strong>Model Copy</strong>: <code>workbench_reports</code> is excluded from <code>Model.copy()</code> so copied models do not inherit the source model's auto report.</li>
-<li><strong>Delete</strong>: <code>managed_delete()</code> cleans up the artifact's owned <code>/auto/&lt;type&gt;/&lt;name&gt;</code> PDF and its <code>/reports/auto_&lt;type&gt;_&lt;name&gt;</code> <code>DFStore</code> frames, while leaving any shared/custom reports untouched.</li>
+<li><strong>Delete</strong>: <code>managed_delete()</code> cleans up the artifact's owned <code>/&lt;type&gt;/&lt;name&gt;/auto/&lt;report&gt;</code> PDF and its <code>/reports/auto_&lt;type&gt;_&lt;name&gt;</code> <code>DFStore</code> frames, while leaving <code>/&lt;type&gt;/&lt;name&gt;/custom/*</code> and <code>/shared/*</code> reports untouched.</li>
 </ul>
 <h2 id="dashboard-display">Dashboard Display</h2>
 <p>The Workbench Dashboard registers <code>GET /report/&lt;path:location&gt;</code> on its Flask server (streaming PDFs inline with <code>Content-Type: application/pdf</code>, or as a download with <code>?download=1</code>). All four artifact detail panels (<code>DataDetails</code>, <code>ModelSummary</code>, <code>EndpointDetails</code>) automatically render linked reports as clickable PDF links that open in a new tab:</p>
 <ul>
-<li><code>/auto/data_sources/*</code> and <code>/auto/feature_sets/*</code> display as <strong>Auto Data Quality</strong></li>
-<li><code>/auto/models/*</code> displays as <strong>Auto Model Performance</strong></li>
-<li>Custom reports display by their basename (disambiguated with <code>&lt;parent&gt; / &lt;name&gt;</code> if two linked reports share a basename)</li>
+<li><code>/&lt;type&gt;/&lt;name&gt;/auto/data_quality</code> displays as <strong>Auto Data Quality</strong></li>
+<li><code>/&lt;type&gt;/&lt;name&gt;/auto/model_performance</code> displays as <strong>Auto Model Performance</strong></li>
+<li>Custom &amp; shared reports display by their basename (disambiguated with <code>&lt;scope&gt; / &lt;name&gt;</code> if two linked reports share a basename)</li>
 </ul>
 <h2 id="page-1-input-provenance-linked-upstream-reports">Page 1 Input Provenance &amp; Linked Upstream Reports</h2>
 <p>Every auto report includes a compact <strong>Input</strong> callout on Page 1 showing where the artifact came from and linking directly up the lineage chain:</p>
 <ul>
-<li><strong>Models</strong>: when <code>get_input()</code> names a <code>FeatureSet</code>, Page 1 shows its metadata and a clickable <strong>Open Auto Data Quality</strong> button linking straight to that FeatureSet's Auto Report (<code>/report/auto/feature_sets/&lt;name&gt;</code>). If trained directly from a DataFrame, it shows compact DataFrame metadata instead.</li>
-<li><strong>FeatureSets</strong>: when <code>get_input()</code> names a <code>DataSource</code>, Page 1 shows its metadata and a clickable <strong>Open Auto Data Quality</strong> button linking to that DataSource's Auto Report (<code>/report/auto/data_sources/&lt;name&gt;</code>). If built from a DataFrame, it shows compact DataFrame metadata.</li>
+<li><strong>Models</strong>: when <code>get_input()</code> names a <code>FeatureSet</code>, Page 1 shows its metadata and a clickable <strong>Open Auto Data Quality</strong> button linking straight to that FeatureSet's Auto Report (<code>/report/feature_sets/&lt;name&gt;/auto/data_quality</code>). If trained directly from a DataFrame, it shows compact DataFrame metadata instead.</li>
+<li><strong>FeatureSets</strong>: when <code>get_input()</code> names a <code>DataSource</code>, Page 1 shows its metadata and a clickable <strong>Open Auto Data Quality</strong> button linking to that DataSource's Auto Report (<code>/report/data_sources/&lt;name&gt;/auto/data_quality</code>). If built from a DataFrame, it shows compact DataFrame metadata.</li>
 <li><strong>DataSources</strong>: shows compact provenance metadata for the backing S3 file URI or Pandas DataFrame.</li>
 </ul>
 <p>Links are stamped with your configured <code>DASHBOARD_URL</code> so downloaded/shared PDFs work anywhere, and the Dashboard's <code>/report/...</code> route automatically rewrites them to the active host during local development (e.g., <code>http://localhost:8000</code>).</p>
