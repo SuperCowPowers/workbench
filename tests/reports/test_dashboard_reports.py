@@ -133,6 +133,39 @@ def test_serve_report_rewrites_dashboard_urls_for_local_host(monkeypatch, tmp_pa
     ]
     assert uris == ["http://localhost/report/auto/feature_sets/aqsol_features"]
 
+    # Also verify sentinel fallback origin rewrites cleanly when DASHBOARD_URL is unset
+    from workbench.utils.dashboard_utils import DEFAULT_REPORT_LINK_ORIGIN
+
+    monkeypatch.setattr("workbench.web_interface.utils.report_routes.dashboard_url", lambda: None)
+    rep_fallback = Report(
+        "Model Perf Fallback",
+        summary="Smoke.",
+        input_info=InputInfo(
+            kind="FeatureSet",
+            name="aqsol_features",
+            report_label="Auto Data Quality",
+            report_url=f"{DEFAULT_REPORT_LINK_ORIGIN}/report/feature_sets/aqsol_features/auto/data_quality",
+        ),
+    ).add(Section(pages=[page], summary=Summary("Metrics", "Good.", [("R2", "0.91")])))
+    pdf_fb = tmp_path / "model_fb.pdf"
+    rep_fallback.save(pdf_fb, publish=False)
+    store.upsert("/models/aqsol-fallback/auto/model_performance", pdf_fb)
+
+    resp_fb = app.test_client().get(
+        "/report/models/aqsol-fallback/auto/model_performance",
+        headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "factory-dev.cfx.info.ideayabio.com"},
+    )
+    assert resp_fb.status_code == 200
+    reader_fb = PdfReader(io.BytesIO(resp_fb.data))
+    uris_fb = [
+        str(ref.get_object()["/A"].get_object()["/URI"])
+        for ref in (reader_fb.pages[0].get("/Annots") or [])
+        if "/A" in ref.get_object() and "/URI" in ref.get_object()["/A"].get_object()
+    ]
+    assert uris_fb == [
+        "https://factory-dev.cfx.info.ideayabio.com/report/feature_sets/aqsol_features/auto/data_quality"
+    ]
+
 
 def test_report_display_label_and_markdown_rendering():
     assert reports_to_markdown(None) == ""

@@ -8,7 +8,7 @@ from urllib.parse import quote
 from flask import Response, request
 
 from workbench.core.report_store_core import ReportStoreCore
-from workbench.utils.dashboard_utils import dashboard_url
+from workbench.utils.dashboard_utils import DEFAULT_REPORT_LINK_ORIGIN, dashboard_url
 
 log = logging.getLogger("workbench")
 
@@ -16,18 +16,22 @@ REPORT_ROUTE_PREFIX = "/report"
 
 
 def _rewrite_report_urls(pdf_bytes: bytes, configured_base: str | None, request_base: str) -> bytes:
-    """Rewrite internal ``<DASHBOARD_URL>/report/...`` PDF links to the active Dashboard origin.
+    """Rewrite internal Dashboard ``/report/...`` PDF links to the active Dashboard origin.
 
-    Stored PDFs carry the canonical ``DASHBOARD_URL`` (so downloaded/shared PDFs open on the
-    deployed Dashboard). When served from a different origin — such as ``http://localhost:8000``
-    during local development — rewrite matching ``/URI`` link annotations on the fly so clicking
-    an upstream Input Report hyperlink stays on the active Dashboard server.
+    Stored PDFs carry either the configured ``DASHBOARD_URL`` (so downloaded/shared PDFs open on
+    the deployed Dashboard) or ``DEFAULT_REPORT_LINK_ORIGIN`` when ``DASHBOARD_URL`` was unset at
+    generation time. When served from the Dashboard, rewrite any matching ``/URI`` link
+    annotations on the fly to the active request origin (e.g. ``https://factory-dev...`` or
+    ``http://localhost:8000``).
     """
-    if not configured_base:
-        return pdf_bytes
-    old_prefix = f"{configured_base.rstrip('/')}{REPORT_ROUTE_PREFIX}/"
     new_prefix = f"{request_base.rstrip('/')}{REPORT_ROUTE_PREFIX}/"
-    if old_prefix == new_prefix:
+    old_prefixes = []
+    for base in (configured_base, DEFAULT_REPORT_LINK_ORIGIN):
+        if base:
+            prefix = f"{base.rstrip('/')}{REPORT_ROUTE_PREFIX}/"
+            if prefix != new_prefix and prefix not in old_prefixes:
+                old_prefixes.append(prefix)
+    if not old_prefixes:
         return pdf_bytes
 
     try:
@@ -44,9 +48,12 @@ def _rewrite_report_urls(pdf_bytes: bytes, configured_base: str | None, request_
                     continue
                 action_obj = action.get_object()
                 uri = action_obj.get("/URI")
-                if isinstance(uri, str) and uri.startswith(old_prefix):
-                    action_obj[NameObject("/URI")] = TextStringObject(new_prefix + uri[len(old_prefix) :])
-                    changed = True
+                if isinstance(uri, str):
+                    for old_prefix in old_prefixes:
+                        if uri.startswith(old_prefix):
+                            action_obj[NameObject("/URI")] = TextStringObject(new_prefix + uri[len(old_prefix) :])
+                            changed = True
+                            break
         if not changed:
             return pdf_bytes
         buf = io.BytesIO()
@@ -71,6 +78,13 @@ def report_url(location: str, download: bool = False) -> str:
     encoded = quote(normalized.lstrip("/"), safe="/")
     suffix = "?download=1" if download else ""
     return f"{REPORT_ROUTE_PREFIX}/{encoded}{suffix}"
+
+
+def _request_origin() -> str:
+    """Resolve the public origin of the active request, honoring reverse-proxy headers (ALB/CloudFront)."""
+    scheme = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip() or request.scheme
+    host = request.headers.get("X-Forwarded-Host", "").split(",")[0].strip() or request.host
+    return f"{scheme}://{host}"
 
 
 def register_report_routes(server, report_store: ReportStoreCore | None = None):
@@ -106,7 +120,7 @@ def register_report_routes(server, report_store: ReportStoreCore | None = None):
         if pdf_bytes is None:
             return Response(f"Report not found: {normalized}", status=404, mimetype="text/plain")
 
-        pdf_bytes = _rewrite_report_urls(pdf_bytes, dashboard_url(), request.url_root)
+        pdf_bytes = _rewrite_report_urls(pdf_bytes, dashboard_url(), _request_origin())
 
         download = request.args.get("download", "").lower() in {"1", "true", "yes"}
         disposition = "attachment" if download else "inline"

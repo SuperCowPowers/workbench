@@ -18,7 +18,7 @@ import pandas as pd
 from workbench.reports import sections
 from workbench.reports.paginator import Paginator
 from workbench.reports.report import InputInfo, Report, Section, Summary
-from workbench.utils.dashboard_utils import report_dashboard_url
+from workbench.utils.dashboard_utils import DEFAULT_REPORT_LINK_ORIGIN, report_dashboard_url
 from workbench.utils.metrics_utils import resolve_primary_target
 from workbench.utils.pandas_utils import data_quality
 
@@ -35,7 +35,7 @@ _ARTIFACT_TYPES = (
 )
 
 # Common row-identifier columns, in preference order, when an artifact doesn't declare id_column
-_COMMON_KEY_COLS = ("id", "compound_id", "mol_id", "batch")
+_COMMON_KEY_COLS = ("id", "arm_id", "udm_mol_id", "compound_id", "mol_id", "batch")
 
 # SageMaker Feature Store bookkeeping columns to strip before Data Quality analysis
 _AWS_INTERNAL_COLS = {"write_time", "api_invocation_time", "is_deleted", "event_time"}
@@ -208,7 +208,7 @@ def _resolve_input_info(artifact, type_slug: str, df: Optional[pd.DataFrame] = N
             name=raw_input,
             details=details,
             report_label="Auto Data Quality",
-            report_url=report_dashboard_url(loc),
+            report_url=report_dashboard_url(loc, fallback_origin=DEFAULT_REPORT_LINK_ORIGIN),
             report_location=loc,
         )
 
@@ -228,7 +228,7 @@ def _resolve_input_info(artifact, type_slug: str, df: Optional[pd.DataFrame] = N
             name=raw_input,
             details=details,
             report_label="Auto Data Quality",
-            report_url=report_dashboard_url(loc),
+            report_url=report_dashboard_url(loc, fallback_origin=DEFAULT_REPORT_LINK_ORIGIN),
             report_location=loc,
         )
 
@@ -263,11 +263,38 @@ def _resolve_input_info(artifact, type_slug: str, df: Optional[pd.DataFrame] = N
     return InputInfo(kind="DataFrame", name="Pandas DataFrame", details=details)
 
 
-def _infer_key_col(df: pd.DataFrame, artifact=None) -> Optional[str]:
-    """Infer a row-identifier column from the artifact (e.g. FeatureSet.id_column) or common names."""
-    id_col = getattr(artifact, "id_column", None)
-    if isinstance(id_col, str) and id_col in df.columns:
-        return id_col
+def _model_input_id_column(model) -> Optional[str]:
+    """Resolve the ``id_column`` declared on a Model's input FeatureSet, if available."""
+    if not hasattr(model, "get_input"):
+        return None
+    try:
+        raw_input = model.get_input()
+    except Exception:
+        return None
+    fs_name = str(raw_input).strip() if raw_input is not None else ""
+    if not fs_name or fs_name.lower() in {"unknown", "none", "dataframe"}:
+        return None
+    # Only hit AWS/cache for real AWS-backed artifacts
+    if not hasattr(model, "meta"):
+        return None
+    try:
+        from workbench.cached.cached_feature_set import CachedFeatureSet
+
+        fs = CachedFeatureSet(fs_name)
+        if fs.exists():
+            id_col = getattr(fs, "id_column", None)
+            if isinstance(id_col, str) and id_col:
+                return id_col
+    except Exception as e:
+        log.debug(f"Could not resolve id_column from input FeatureSet '{fs_name}': {e}")
+    return None
+
+
+def _infer_key_col(df: pd.DataFrame, artifact=None, explicit_id_col: Optional[str] = None) -> Optional[str]:
+    """Infer a row-identifier column from an explicit/artifact ``id_column`` or common names."""
+    for candidate in (explicit_id_col, getattr(artifact, "id_column", None)):
+        if isinstance(candidate, str) and candidate in df.columns:
+            return candidate
     lower_map = {str(c).lower(): c for c in df.columns}
     for candidate in _COMMON_KEY_COLS:
         if candidate in lower_map:
@@ -554,7 +581,7 @@ def _build_model_performance_auto_report(model, generated: datetime) -> Optional
         log.info(f"Prediction column '{pred_col}' not found for Model '{model.name}'; skipping auto report.")
         return None
 
-    key_col = _infer_key_col(pred_df)
+    key_col = _infer_key_col(pred_df, artifact=model, explicit_id_col=_model_input_id_column(model))
     smiles_col = _infer_smiles_col(pred_df)
     features = None
     if smiles_col is None and hasattr(model, "features"):

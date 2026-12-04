@@ -50,17 +50,26 @@ def artifact_url(artifact_type: str, name: str) -> Optional[str]:
     return f"{base}/{page}?name={quote(name, safe='')}"
 
 
-def report_dashboard_url(location: str) -> Optional[str]:
+# Sentinel origin stamped into PDF /URI links when DASHBOARD_URL is unset at
+# generation time. The Dashboard's `/report/<path>` route rewrites this origin
+# (as well as any configured DASHBOARD_URL) to the active request host on the fly.
+DEFAULT_REPORT_LINK_ORIGIN = "https://workbench.dashboard"
+
+
+def report_dashboard_url(location: str, fallback_origin: Optional[str] = None) -> Optional[str]:
     """Build a full Dashboard URL for a ReportStore logical location.
 
     Args:
         location (str): Logical ReportStore path (e.g. ``"/feature_sets/aqsol_features/auto/data_quality"``).
+        fallback_origin (Optional[str]): Optional fallback origin (such as
+            ``DEFAULT_REPORT_LINK_ORIGIN``) used when ``DASHBOARD_URL`` is unset so
+            the Dashboard's ``/report/...`` route can rewrite the link to the active host.
 
     Returns:
         Optional[str]: Full URL (e.g. ``"https://.../report/feature_sets/aqsol_features/auto/data_quality"``),
-            or None if ``DASHBOARD_URL`` is unset.
+            or None if both ``DASHBOARD_URL`` and ``fallback_origin`` are unset.
     """
-    base = dashboard_url()
+    base = dashboard_url() or (fallback_origin.rstrip("/") if fallback_origin else None)
     if not base or not location:
         return None
     cleaned = location.strip().strip("/")

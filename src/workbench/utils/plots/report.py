@@ -323,10 +323,21 @@ def head(fig: plt.Figure, kicker: str, title: str, sub: Optional[str] = None, ta
     title_w = text_width(title, size, HEADING_FONT)
     if title_w > room > 0:
         size = max(13.0, size * room / title_w)
+    kicker_clean = _clean(kicker).upper()
+    kicker_text = "  ".join(kicker_clean)
+    # Leave room for the right-aligned "SUMMARY" back-link on content pages
+    max_kicker_w = (R - L) - 0.11
+    if text_width(kicker_text, 7.6, HEADING_FONT) > max_kicker_w > 0:
+        while len(kicker_clean) > 4:
+            kicker_clean = kicker_clean[:-1].rstrip()
+            candidate = "  ".join(kicker_clean) + "..."
+            if text_width(candidate, 7.6, HEADING_FONT) <= max_kicker_w:
+                kicker_text = candidate
+                break
     fig.text(
         L,
         0.962,
-        "  ".join(_clean(kicker).upper()),
+        kicker_text,
         fontname=HEADING_FONT,
         fontweight=HEADING_WEIGHT,
         fontsize=7.6,

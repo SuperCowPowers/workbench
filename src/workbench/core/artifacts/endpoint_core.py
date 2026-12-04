@@ -775,6 +775,10 @@ class EndpointCore(AWSArtifact):
                     id_column=id_column,
                 )
 
+            # Refresh the Model's Auto Model Performance report now that full_cross_fold
+            # predictions (with IDs, SMILES, and UQ confidence) are available
+            model.generate_auto_report()
+
         return out_of_fold_df
 
     def ts_inference(self, date_column: str, after_date: str, exclude_ids: list = None) -> pd.DataFrame:
