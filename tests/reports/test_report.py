@@ -896,3 +896,50 @@ def test_cards_open_their_sections_and_every_page_leads_back(tmp_path):
     assert bookmarks == [("Summary", 0), ("Model performance", 1), ("Data quality", quality)]
     assert reader.metadata.title == "Intake"
     assert f"PAGE {quality + 1}" in page_text(report)[0]
+
+
+def test_card_plots_keep_axis_labels_and_stay_inside_card_bounds():
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    from workbench.utils.plots.report import CardPlot
+
+    df = predictions()
+    report = Report("Card bounds", summary="Check compact card plots.")
+    report.add(sections.performance(df, "cmax", by="project", key="id", log=True))
+    report.add(
+        sections.Section(
+            pages=[lambda _r: []],
+            summary=sections.Summary(
+                "Long labels",
+                "Card with rectangular chart and long parenthetical axis labels.",
+                chart=lambda ax: (
+                    ax.plot([0.2, 0.5, 0.8, 1.0], [1.2, 0.7, 0.4, 0.2], marker="o"),
+                    ax.set_xlabel("Nearest-neighbor similarity (1-NN Ruzicka)"),
+                    ax.set_ylabel("pairwise SD (cl_mouse_iv_log)"),
+                    ax.set_title("Should be stripped on card"),
+                ),
+            ),
+        )
+    )
+    summary_fig = report._summary_pages([0, 2])[0]
+    card_boxes = [box for _, box, _ in report._links]
+    assert len(summary_fig.axes) == 2
+    assert len(card_boxes) == 2
+
+    canvas = FigureCanvasAgg(summary_fig)
+    canvas.draw()
+    renderer = canvas.get_renderer()
+    inv = summary_fig.transFigure.inverted()
+
+    for ax, (x0, y0, x1, top) in zip(summary_fig.axes, card_boxes):
+        assert ax.get_title() == ""
+        assert ax.get_xlabel() != ""
+        assert ax.get_ylabel() != ""
+        tb = inv.transform_bbox(ax.get_tightbbox(renderer))
+        assert tb.x0 >= x0 and tb.x1 <= x1, f"Card chart overflowed horizontally: {tb} vs {(x0, x1)}"
+        assert tb.y0 >= y0 and tb.y1 <= top, f"Card chart overflowed vertically: {tb} vs {(y0, top)}"
+
+    # Second card's parentheticals were dropped cleanly without mid-word ellipsis
+    assert summary_fig.axes[1].get_xlabel() == "Nearest-neighbor similarity"
+    assert summary_fig.axes[1].get_ylabel() == "pairwise SD"
+    assert isinstance(CardPlot((0.6, 0.5, 0.9, 0.7)), CardPlot)

@@ -38,17 +38,6 @@ SEVERITY = {"serious": "#B42318", "warning": "#A16207", "info": "#15803D"}
 NOTE_WIDTH, NOTE_LEAD, NOTE_DETAIL_ROWS = 104, 0.0165, 10
 
 
-def _thumbnail(ax) -> None:
-    """Strip a chart down to read at card size: no title, axis labels or legend, small ticks."""
-    ax.set_title("")
-    ax.set_title("", loc="left")
-    ax.set_xlabel("")
-    ax.set_ylabel("")
-    if ax.get_legend() is not None:
-        ax.get_legend().remove()
-    ax.tick_params(labelsize=6.5)
-
-
 @dataclass
 class Summary:
     """A section's card on the report's summary page.
@@ -793,10 +782,8 @@ class Report:
             stats = [(k, str(v)) for k, v in card.stats[: 2 if half else 4]]
             pages.stat_row(fig, x, y0 + 0.041, stats, dx=0.11)
         if card.chart is not None and not half:
-            ax = fig.add_axes([CARD_CHART_X, y0 + 0.014, x1 - CARD_PAD - CARD_CHART_X, CARD_HEIGHT - 0.046])
-            ax.set_facecolor("none")
-            card.chart(ax)
-            _thumbnail(ax)
+            slot = (CARD_CHART_X - 0.02, y0 + 0.005, x1 - CARD_PAD, top - 0.028)
+            pages.CardPlot(slot).draw(fig, card.chart)
         return page
 
     def _data_page(self, _report: "Report") -> List[plt.Figure]:

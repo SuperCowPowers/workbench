@@ -25,6 +25,7 @@ from matplotlib import font_manager
 from matplotlib.patches import FancyBboxPatch
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.backends.backend_pdf import PdfPages
+from matplotlib.ticker import AutoLocator, MaxNLocator
 
 log = logging.getLogger("workbench")
 
@@ -864,6 +865,151 @@ def fit_axes(fig: plt.Figure, pad: float = 9.0) -> List[Dict]:
             }
         )
     return moved
+
+
+def _compact_axis_label(text: str, max_chars: int) -> str:
+    """Collapse whitespace and shorten an axis label cleanly so it fits inside a card slot.
+
+    When a label exceeds `max_chars`, drops a trailing parenthetical (e.g. units or long
+    target column names like `pairwise SD (cl_mouse_iv_log)`) before falling back to an
+    ellipsis trim.
+    """
+    clean = " ".join(str(text).split())
+    if len(clean) <= max_chars:
+        return clean
+    if clean.endswith(")") and "(" in clean:
+        base = clean[: clean.rfind("(")].rstrip()
+        if base and len(base) <= max_chars:
+            return base
+    return f"{clean[: max_chars - 3].rstrip()}..."
+
+
+class CardPlot:
+    """Render any report chart into a compact summary-card slot with axis labels and zero overflow.
+
+    Full-page charts carry titles, legends, generous margins, and 8-9pt labels that clip or
+    run past the card border when drawn at card size. `CardPlot` applies a shared compact
+    style (no title or legend, small ticks, tight readable axis labels) and measures the
+    rendered `ax.get_tightbbox(renderer)` so the axes, tick labels, and axis labels all sit
+    strictly inside `slot` with minimal wasted whitespace.
+
+    Args:
+        slot (Tuple[float, float, float, float]): Allowed `(x0, y0, x1, y1)` region in figure
+            coordinates inside the card.
+        label_size (float): Font size in points for `xlabel` and `ylabel`. Defaults to 6.4.
+        tick_size (float): Font size in points for tick labels. Defaults to 5.8.
+        label_pad (float): Padding in points between tick labels and axis labels. Defaults to 1.8.
+        max_xlabel_chars (int): Maximum characters kept for `xlabel` before shortening. Defaults to 34.
+        max_ylabel_chars (int): Maximum characters kept for `ylabel` before shortening. Defaults to 24.
+        pad_pt (float): Inner breathing margin in points inside `slot`. Defaults to 3.0.
+    """
+
+    def __init__(
+        self,
+        slot: Tuple[float, float, float, float],
+        label_size: float = 6.4,
+        tick_size: float = 5.8,
+        label_pad: float = 1.8,
+        max_xlabel_chars: int = 34,
+        max_ylabel_chars: int = 24,
+        pad_pt: float = 3.0,
+    ):
+        self.slot = slot
+        self.label_size = label_size
+        self.tick_size = tick_size
+        self.label_pad = label_pad
+        self.max_xlabel_chars = max_xlabel_chars
+        self.max_ylabel_chars = max_ylabel_chars
+        self.pad_pt = pad_pt
+
+    def _inner_slot(self, fig: plt.Figure) -> Tuple[float, float, float, float]:
+        """Return `self.slot` inset by `self.pad_pt` points on all four sides."""
+        sx0, sy0, sx1, sy1 = self.slot
+        pad_x = self.pad_pt / (fig.get_figwidth() * 72.0)
+        pad_y = self.pad_pt / (fig.get_figheight() * 72.0)
+        return (sx0 + pad_x, sy0 + pad_y, sx1 - pad_x, sy1 - pad_y)
+
+    def draw(self, fig: plt.Figure, chart: Callable[[plt.Axes], None]) -> plt.Axes:
+        """Create an axes in `slot`, run `chart(ax)`, apply compact card styling, and fit inside `slot`."""
+        tx0, ty0, tx1, ty1 = self._inner_slot(fig)
+        ax = fig.add_axes([tx0, ty0, tx1 - tx0, ty1 - ty0])
+        ax.set_facecolor("none")
+        chart(ax)
+        self.style(ax)
+        self.fit(ax)
+        return ax
+
+    def style(self, ax: plt.Axes) -> None:
+        """Apply compact card styling: strip title/legend, keep tight axis labels and small ticks."""
+        ax.set_title("")
+        ax.set_title("", loc="left")
+        ax.set_title("", loc="right")
+        if ax.get_legend() is not None:
+            ax.get_legend().remove()
+
+        if not ax.axison:
+            return
+
+        xlabel = ax.get_xlabel()
+        if xlabel:
+            ax.set_xlabel(
+                _compact_axis_label(xlabel, self.max_xlabel_chars),
+                fontsize=self.label_size,
+                color=BODY,
+                labelpad=self.label_pad,
+            )
+        ylabel = ax.get_ylabel()
+        if ylabel:
+            ax.set_ylabel(
+                _compact_axis_label(ylabel, self.max_ylabel_chars),
+                fontsize=self.label_size,
+                color=BODY,
+                labelpad=self.label_pad,
+            )
+
+        ax.tick_params(axis="both", labelsize=self.tick_size, length=2.2, pad=1.8, width=0.6)
+        for spine in ax.spines.values():
+            spine.set_linewidth(0.6)
+
+        # Keep auto-located numeric axes uncluttered at card height
+        for axis in (ax.xaxis, ax.yaxis):
+            if isinstance(axis.get_major_locator(), AutoLocator):
+                axis.set_major_locator(MaxNLocator(nbins=5, prune=None))
+
+        # Scale down oversized in-axes annotations (e.g. reference-line callouts)
+        cap = self.label_size + 0.3
+        for text in ax.texts:
+            if text.get_fontsize() > cap:
+                text.set_fontsize(cap)
+
+    def fit(self, ax: plt.Axes, max_iter: int = 3) -> None:
+        """Adjust `ax`'s position so its full tight bbox (ticks + axis labels) sits inside `self.slot`."""
+        fig = ax.figure
+        tx0, ty0, tx1, ty1 = self._inner_slot(fig)
+        inv = fig.transFigure.inverted()
+
+        canvas = FigureCanvasAgg(fig)
+        for _ in range(max_iter):
+            canvas.draw()
+            renderer = canvas.get_renderer()
+            tb = ax.get_tightbbox(renderer)
+            if tb is None:
+                break
+            tb_fig = inv.transform_bbox(tb)
+            over_left = max(0.0, tx0 - tb_fig.x0)
+            over_right = max(0.0, tb_fig.x1 - tx1)
+            over_bot = max(0.0, ty0 - tb_fig.y0)
+            over_top = max(0.0, tb_fig.y1 - ty1)
+            if max(over_left, over_right, over_bot, over_top) < 5e-4:
+                break
+            pos = ax.get_position()
+            new_x0 = pos.x0 + over_left
+            new_y0 = pos.y0 + over_bot
+            new_x1 = pos.x1 - over_right
+            new_y1 = pos.y1 - over_top
+            if new_x1 - new_x0 < 0.04 or new_y1 - new_y0 < 0.04:
+                break
+            ax.set_position([new_x0, new_y0, new_x1 - new_x0, new_y1 - new_y0])
 
 
 def save(path: Union[str, Path], build: Callable, *args, overwrite: bool = False, **kwargs) -> Dict[str, List]:
