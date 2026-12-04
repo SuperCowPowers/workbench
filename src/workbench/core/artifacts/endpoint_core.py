@@ -688,7 +688,7 @@ class EndpointCore(AWSArtifact):
             quoted = ", ".join(f'"{c}"' for c in to_merge)
             fs_df = fs.query(f'SELECT {fs.id_column}, {quoted} FROM "{fs.athena_table}"')
             self.log.info(f"Merging columns from FeatureSet into out-of-fold predictions: {to_merge}")
-            out_of_fold_df = out_of_fold_df.merge(fs_df, on=fs.id_column, how="left")
+            out_of_fold_df = self._merge_fs_columns(out_of_fold_df, fs_df, fs.id_column, to_merge, fs_name=fs.name)
 
         # Collect UQ columns (q_*, confidence) for additional tracking (used for hashing)
         additional_columns = [col for col in out_of_fold_df.columns if col.startswith("q_") or col == "confidence"]
@@ -780,6 +780,46 @@ class EndpointCore(AWSArtifact):
             model.generate_auto_report()
 
         return out_of_fold_df
+
+    @classmethod
+    def _merge_fs_columns(
+        cls,
+        out_of_fold_df: pd.DataFrame,
+        fs_df: pd.DataFrame,
+        id_column: str,
+        to_merge: list[str],
+        fs_name: str = None,
+    ) -> pd.DataFrame:
+        """Left-merge FeatureSet metadata columns onto out-of-fold predictions without multiplying rows.
+
+        When the FeatureSet's id_column has duplicate keys (e.g. multiple measurements per batch ID),
+        a naive merge produces a k^2 Cartesian explosion and distorts cross-fold metrics. Deduplicate
+        fs_df on id_column first and warn if any merged column varies within a duplicate ID.
+        """
+        if not fs_df[id_column].is_unique:
+            n_rows = len(fs_df)
+            n_unique = fs_df[id_column].nunique(dropna=False)
+            varying_cols = [
+                c
+                for c in to_merge
+                if c in fs_df.columns and fs_df.groupby(id_column, dropna=False)[c].nunique(dropna=False).max() > 1
+            ]
+            label = f"FeatureSet '{fs_name}'" if fs_name else "FeatureSet"
+            if varying_cols:
+                cls.log.warning(
+                    f"{label} has non-unique '{id_column}' ({n_rows:,} rows, {n_unique:,} unique); "
+                    f"deduplicating before merge to avoid row multiplication. "
+                    f"Columns that vary within an ID will use the first occurrence: {varying_cols}"
+                )
+            else:
+                cls.log.warning(
+                    f"{label} has non-unique '{id_column}' ({n_rows:,} rows, {n_unique:,} unique); "
+                    f"deduplicating before merge to avoid row multiplication "
+                    f"(all merged columns are constant per ID)."
+                )
+            fs_df = fs_df.drop_duplicates(subset=[id_column], keep="first")
+
+        return out_of_fold_df.merge(fs_df, on=id_column, how="left", validate="many_to_one")
 
     def ts_inference(self, date_column: str, after_date: str, exclude_ids: list = None) -> pd.DataFrame:
         """Run temporal hold-out inference on this Endpoint.

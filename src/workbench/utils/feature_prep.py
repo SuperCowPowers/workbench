@@ -209,6 +209,15 @@ def ensure_id_column(df: pd.DataFrame, id_column: str) -> tuple[pd.DataFrame, st
         log.critical(error_msg)
         raise ValueError(error_msg)
 
+    if not df[id_column].is_unique:
+        n_rows = len(df)
+        n_unique = df[id_column].nunique(dropna=False)
+        n_dup_ids = int((df[id_column].value_counts(dropna=False) > 1).sum())
+        log.warning(
+            f"ID column '{id_column}' is not unique: {n_dup_ids:,} duplicated IDs "
+            f"({n_rows:,} rows, {n_unique:,} unique). Consider aggregating rows if 1-per-ID is expected."
+        )
+
     return df, id_column
 
 
