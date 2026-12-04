@@ -346,6 +346,11 @@ def test_endpoint_and_unscorable_artifacts_produce_no_auto_report():
     empty_model = ModelStub("unscored-model", preds={})
     assert build_auto_report(empty_model) is None
 
+    # Internal SageMaker Feature Store backing tables are skipped (FeatureSet owns the report)
+    backing_ds = DataSourceStub("cl_mouse_iv_arm_f1_1796328849", df=_sample_data_df())
+    backing_ds.database = "sagemaker_featurestore"
+    assert build_auto_report(backing_ds) is None
+
 
 def test_publish_auto_report_stores_pdf_and_registers_on_artifact():
     fake_s3 = _MiniS3Client()

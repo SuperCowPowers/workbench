@@ -1,0 +1,30 @@
+/* ReportStore PDF links (global default so custom customer themes inherit PDF icons) */
+li:has(> a[href^="/report/"]) {
+    list-style: none;
+    margin-left: -18px;
+    margin-top: 3px;
+}
+a[href^="/report/"] {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    text-decoration: none;
+    padding: 2px 7px 2px 3px;
+    border-radius: 5px;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+a[href^="/report/"]::before {
+    content: "";
+    display: inline-block;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 2h8l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z' fill='%232B2D36' stroke='%2394A3B8' stroke-width='1.5' stroke-linejoin='round'/%3E%3Cpath d='M14 2v5h5' fill='none' stroke='%2394A3B8' stroke-width='1.5' stroke-linejoin='round'/%3E%3Crect x='1.5' y='12' width='16.5' height='7.5' rx='1.8' fill='%23DC2626'/%3E%3Ctext x='9.75' y='17.8' text-anchor='middle' font-family='system-ui,-apple-system,sans-serif' font-size='6.4' font-weight='800' fill='%23FFFFFF' letter-spacing='0.3'%3EPDF%3C/text%3E%3C/svg%3E");
+}
+a[href^="/report/"]:hover {
+    text-decoration: underline;
+    background-color: rgba(120, 120, 240, 0.16);
+}

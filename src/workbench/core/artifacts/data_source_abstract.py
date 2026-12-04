@@ -294,7 +294,9 @@ class DataSourceAbstract(AWSArtifact):
         self.details()
         self.set_status("ready")
         self.refresh_meta()
-        self.generate_auto_report()
+        # Internal FeatureStore backing tables are covered by the FeatureSet's own auto report
+        if getattr(self, "database", None) != "sagemaker_featurestore":
+            self.generate_auto_report()
         return True
 
     def recompute_stats(self) -> bool:

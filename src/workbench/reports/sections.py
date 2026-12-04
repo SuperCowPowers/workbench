@@ -1641,3 +1641,319 @@ def bateman_quality(
     if not result.flagged.empty:
         frames[flagged_frame] = result.flagged
     return Section(pages=[build], frames=frames, summary=card, about=about_list)
+
+
+def _column_profile(df: pd.DataFrame) -> pd.DataFrame:
+    """Build a compact per-column profile DataFrame (dtype, kind, missing %, unique, summary)."""
+    n_rows = max(len(df), 1)
+    records = []
+    for col in df.columns:
+        s = df[col]
+        miss_cnt = int(s.isna().sum())
+        miss_pct = 100.0 * miss_cnt / n_rows
+        n_uniq = int(s.nunique(dropna=True))
+        if pd.api.types.is_bool_dtype(s):
+            kind = "Boolean"
+            top = s.dropna().value_counts()
+            summary = f"{top.index[0]} ({100.0 * top.iloc[0] / max(len(s.dropna()), 1):.0f}%)" if not top.empty else ""
+        elif pd.api.types.is_numeric_dtype(s):
+            kind = "Numeric"
+            vals = pd.to_numeric(s, errors="coerce").dropna()
+            if not vals.empty:
+                summary = f"med {vals.median():.3g} [{vals.min():.3g}, {vals.max():.3g}]"
+            else:
+                summary = "all missing"
+        elif pd.api.types.is_datetime64_any_dtype(s):
+            kind = "Datetime"
+            vals = s.dropna()
+            summary = f"{str(vals.min())[:10]} to {str(vals.max())[:10]}" if not vals.empty else "all missing"
+        else:
+            kind = "Text / Cat"
+            top = s.dropna().astype(str).value_counts()
+            if not top.empty:
+                summary = f"top: {_clip(str(top.index[0]), 22)} ({top.iloc[0]:,})"
+            else:
+                summary = "all missing"
+        records.append(
+            {
+                "column": str(col),
+                "kind": kind,
+                "dtype": str(s.dtype),
+                "missing_pct": round(miss_pct, 1),
+                "unique": n_uniq,
+                "summary": summary,
+            }
+        )
+    return pd.DataFrame(records)
+
+
+def _compute_nn1_similarities(df: pd.DataFrame, smiles_col: str, max_rows: int = 5000) -> tuple[np.ndarray, int, int]:
+    """Return (nn1_sims, n_valid_smiles, n_unique_smiles) using FingerprintProximity."""
+    raw = df[smiles_col].dropna().astype(str).str.strip()
+    raw = raw[raw != ""]
+    if len(raw) < 5:
+        return np.array([], dtype=float), len(raw), int(raw.nunique())
+
+    sample = raw.sample(n=max_rows, random_state=42) if len(raw) > max_rows else raw
+    try:
+        from workbench.algorithms.dataframe.fingerprint_proximity import FingerprintProximity
+
+        sub = pd.DataFrame({"_idx": np.arange(len(sample), dtype=int), "smiles": sample.values})
+        prox = FingerprintProximity(sub, id_column="_idx")
+        X = prox._transform_features(prox.df)
+        if len(prox.df) < 2:
+            return np.array([], dtype=float), len(prox.df), int(raw.nunique())
+        distances, indices = prox.nn.kneighbors(X, n_neighbors=2)
+        nn1_dist = np.where(indices[:, 0] == np.arange(len(prox.df)), distances[:, 1], distances[:, 0])
+        nn1_sim = np.clip(1.0 - nn1_dist, 0.0, 1.0)
+        return nn1_sim, len(prox.df), int(raw.nunique())
+    except Exception:
+        return np.array([], dtype=float), len(raw), int(raw.nunique())
+
+
+def dataset_profile(
+    df: pd.DataFrame,
+    key: Union[str, List[str], None] = None,
+    smiles_col: Optional[str] = "smiles",
+    title: str = "Dataset profile",
+    name: str = "profile",
+    about: Optional[str] = None,
+) -> Section:
+    """Target-agnostic dataset profile: completeness, chemical space density, numeric distributions, schema.
+
+    Gives DataSource and FeatureSet Auto Data Quality reports a rich visual fingerprint
+    even when no regression target is declared.
+
+    Args:
+        df (pd.DataFrame): Input DataFrame to profile.
+        key (Union[str, List[str], None]): Optional key column(s) excluded from numeric histograms.
+        smiles_col (Optional[str]): SMILES column name (case-insensitive) for chemical space density.
+        title (str): Page headline and summary card title. Defaults to "Dataset profile".
+        name (str): Prefix for published DFStore frames. Defaults to "profile".
+        about (Optional[str]): Artifact name for linking report notes.
+
+    Returns:
+        Section: Pages, summary card, and `<name>_columns` frame.
+    """
+    profile_df = _column_profile(df)
+    n_rows, n_cols = len(df), len(df.columns)
+    total_cells = max(n_rows * max(n_cols, 1), 1)
+    completeness_pct = 100.0 * (1.0 - float(df.isna().sum().sum()) / total_cells)
+    n_num = int((profile_df["kind"] == "Numeric").sum())
+    n_cat = int((profile_df["kind"] == "Text / Cat").sum())
+    n_missing_cols = int((profile_df["missing_pct"] > 0).sum())
+
+    resolved_smiles = None
+    if smiles_col:
+        for c in df.columns:
+            if str(c).lower() == smiles_col.lower():
+                resolved_smiles = c
+                break
+
+    nn1_sims = np.array([], dtype=float)
+    n_unique_smiles = 0
+    if resolved_smiles is not None:
+        nn1_sims, _, n_unique_smiles = _compute_nn1_similarities(df, resolved_smiles)
+
+    key_set = {key} if isinstance(key, str) else set(key or [])
+    num_cols = [
+        row["column"]
+        for _, row in profile_df.iterrows()
+        if row["kind"] == "Numeric"
+        and row["column"] not in key_set
+        and int(row["unique"]) >= 3
+        and float(row["missing_pct"]) < 100.0
+    ]
+    # Prefer informative non-flag columns (more unique values first) and cap at 6 panels
+    num_cols.sort(key=lambda c: -int(profile_df.loc[profile_df["column"] == c, "unique"].iloc[0]))
+    hist_cols = num_cols[:6]
+
+    columns_frame = f"{name}_columns"
+    about_list = [about] if about else []
+    med_sim = float(np.median(nn1_sims)) if len(nn1_sims) else np.nan
+
+    if np.isfinite(med_sim):
+        if med_sim >= 0.75:
+            sim_title = f"Tight chemical series (median 1-NN {med_sim:.2f})"
+        elif med_sim >= 0.50:
+            sim_title = f"Moderate chemical diversity (median 1-NN {med_sim:.2f})"
+        else:
+            sim_title = f"Broad chemical library (median 1-NN {med_sim:.2f})"
+    else:
+        sim_title = ""
+
+    miss_title = (
+        f"{n_missing_cols} of {n_cols} columns have missing values"
+        if n_missing_cols
+        else f"Complete table: 0% missing across {n_cols} columns"
+    )
+
+    def build(report: Report):
+        verdict = f"{n_rows:,} rows x {n_cols:,} columns ({completeness_pct:.1f}% complete)."
+        flow = Paginator(report, title, verdict)
+        flow.notes(about_list)
+
+        tiles = [
+            ("Rows", f"{n_rows:,}"),
+            ("Columns", f"{n_cols:,}"),
+            ("Complete", f"{completeness_pct:.1f}%"),
+            ("Numeric", f"{n_num:,}"),
+            ("Text / Cat", f"{n_cat:,}"),
+        ]
+        if resolved_smiles is not None and n_unique_smiles:
+            tiles.append(("Unique SMILES", f"{n_unique_smiles:,}"))
+        if np.isfinite(med_sim):
+            tiles.append(("Med 1-NN sim", f"{med_sim:.2f}"))
+        flow.tiles(tiles)
+
+        # Overview charts: missingness/dtypes + chemical space density (when SMILES present)
+        if len(nn1_sims):
+            flow.charts(
+                0.23,
+                Panel(0.12, 0.36, lambda ax: data_charts.missingness_bars(profile_df, title=miss_title, ax=ax)),
+                Panel(0.57, 0.36, lambda ax: data_charts.similarity_histogram(nn1_sims, title=sim_title, ax=ax)),
+                above=0.035,
+                below=0.055,
+            )
+        else:
+            flow.charts(
+                0.22,
+                Panel(0.14, 0.72, lambda ax: data_charts.missingness_bars(profile_df, title=miss_title, ax=ax)),
+                above=0.035,
+                below=0.055,
+            )
+
+        # Small-multiple numeric distribution grid (up to 6 columns in rows of 3)
+        if hist_cols:
+            flow.heading("Numeric distributions", keep=0.22)
+            for row_start in range(0, len(hist_cols), 3):
+                batch = hist_cols[row_start : row_start + 3]
+                panels = []
+                for idx, col_name in enumerate(batch):
+                    x0 = 0.09 + idx * 0.295
+                    panels.append(
+                        Panel(x0, 0.245, lambda ax, _c=col_name: data_charts.numeric_mini_hist(df[_c], _c, ax=ax))
+                    )
+                flow.charts(0.145, *panels, above=0.025, below=0.04)
+
+        # Compact column profile table (follows 15/10 rule)
+        flow.heading("Column summary", keep=0.18)
+        tcols = ["column", "kind", "dtype", "missing_pct", "unique", "summary"]
+        shown = _rows(profile_df, tcols, width=36)
+        flow.table(
+            ["column", "kind", "dtype", "missing %", "unique", "summary"],
+            shown,
+            frame=columns_frame,
+            count=len(profile_df),
+            sample=len(profile_df) > SHOW_ALL_MAX,
+        )
+        return flow.figs
+
+    card_headline = f"{n_rows:,} rows across {n_cols:,} columns ({n_num} numeric, {n_cat} text/cat)."
+    if np.isfinite(med_sim):
+        card_headline += f" {sim_title}."
+    card_stats = [("Rows", f"{n_rows:,}"), ("Columns", f"{n_cols:,}"), ("Numeric", f"{n_num:,}")]
+    if np.isfinite(med_sim):
+        card_stats.append(("Med 1-NN", f"{med_sim:.2f}"))
+    else:
+        card_stats.append(("Missing cols", f"{n_missing_cols:,}"))
+
+    card_chart = (
+        (lambda ax: data_charts.similarity_histogram(nn1_sims, ax=ax))
+        if len(nn1_sims)
+        else (lambda ax: data_charts.missingness_bars(profile_df, ax=ax))
+    )
+    card = Summary(
+        title,
+        card_headline,
+        card_stats,
+        card_chart,
+        hero=(f"{completeness_pct:.0f}%", "complete"),
+        needs_action=bool(completeness_pct < 85.0),
+    )
+    return Section(pages=[build], frames={columns_frame: profile_df}, summary=card, about=about_list)
+
+
+def model_readiness(
+    readiness: "ModelReadiness",
+    noise: Optional[NoiseFloor] = None,
+    title: str = "Data ceiling & model readiness",
+    name: str = "readiness",
+    about: Optional[str] = None,
+) -> Section:
+    """Standalone Model Readiness & Data Ceiling section for a ``(FeatureSet, target)`` pair.
+
+    Wraps the replicate noise floor, 5-fold cheap-probe benchmarks (XGBoost, Huber, Ridge, kNN),
+    chemical semivariogram, learning curve, metadata residual shifts, and OOF compound triage
+    so it can be attached directly to Model Performance reports (or standalone readiness reports).
+
+    Args:
+        readiness (ModelReadiness): Output of ``workbench.algorithms.models.model_readiness.model_readiness``.
+        noise (Optional[NoiseFloor]): Optional replicate noise floor for the same target.
+        title (str): Page headline and summary card title. Defaults to "Data ceiling & model readiness".
+        name (str): Prefix for published DFStore frames. Defaults to "readiness".
+        about (Optional[str]): Artifact name for linking report notes.
+
+    Returns:
+        Section: Pages, summary card, and published readiness/noise frames.
+    """
+    findings_frame = f"{name}_findings"
+    probes_frame = f"{name}_probes"
+    rows_frame = f"{name}_rows"
+    suspects_frame = f"{name}_suspects"
+    meta_frame = f"{name}_metadata"
+    variogram_frame = f"{name}_variogram"
+    replicates_frame = f"{name}_replicates"
+    about_list = [about] if about else []
+    has_noise = noise is not None and bool(noise.groups)
+
+    def build(report: Report):
+        flow = Paginator(report, f"{title}: {readiness.target}", f"{readiness.n_rows:,} rows analyzed.")
+        flow.notes(about_list)
+        if noise is not None:
+            _noise_floor(flow, noise, replicates_frame)
+        _model_readiness(flow, readiness, findings_frame, rows_frame, meta_frame, noise=noise)
+        return flow.figs
+
+    ceiling_finite = np.isfinite(readiness.local_r2_ceiling)
+    hero = (
+        (f"{readiness.local_r2_ceiling:.2f}", "local ceiling")
+        if ceiling_finite
+        else (_num(readiness.best_probe_r2), "best probe R²")
+    )
+    stats = [
+        ("XGB R²", _num(readiness.xgb_r2)),
+        ("Huber R²", _num(readiness.huber_r2)),
+        ("kNN R²", _num(readiness.knn_r2)),
+        ("Suspects", f"{len(readiness.suspects):,}"),
+    ]
+    if has_noise:
+        stats.append(("Noise floor", f"{noise.fold:.2g}x" if noise.log else f"SD {noise.sd:.3g}"))
+
+    thumb = (
+        (lambda ax: data_charts.readiness_variogram(readiness, noise=noise, ax=ax))
+        if not readiness.variogram.empty
+        else (lambda ax: data_charts.readiness_learning_curve(readiness, ax=ax))
+    )
+    card = Summary(
+        title,
+        f"Target '{readiness.target}': {readiness.verdict}.",
+        stats,
+        thumb,
+        hero=hero,
+        needs_action=readiness.has_warnings,
+    )
+    frames = {
+        findings_frame: readiness.findings,
+        probes_frame: readiness.probes,
+        rows_frame: readiness.rows,
+    }
+    if has_noise:
+        frames[replicates_frame] = noise.replicates
+    if not readiness.suspects.empty:
+        frames[suspects_frame] = readiness.suspects
+    if not readiness.metadata_shifts.empty:
+        frames[meta_frame] = readiness.metadata_shifts
+    if not readiness.variogram.empty:
+        frames[variogram_frame] = readiness.variogram
+    return Section(pages=[build], frames=frames, summary=card, about=about_list)

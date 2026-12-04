@@ -311,14 +311,12 @@ def _infer_smiles_col(df: pd.DataFrame) -> Optional[str]:
 
 
 def _infer_target_col(artifact, type_slug: str, df: pd.DataFrame) -> Optional[str]:
-    """Resolve a numeric regression target for a DataSource or FeatureSet.
+    """Resolve an explicit numeric regression target from ``workbench_target`` metadata if present.
 
-    Checks in order:
-    1. ``workbench_target`` in the artifact's own metadata
-    2. Downstream regression Model(s) via ``CachedMeta`` (direct input for a
-       FeatureSet, or via child FeatureSets for a DataSource)
+    Note: DataSources and FeatureSets can feed multiple Models with different targets, so
+    Model Readiness for a specific ``(FeatureSet, target)`` pair lives in the Model's
+    Auto Model Performance report unless ``target=`` or ``workbench_target`` is explicitly set.
     """
-    # 1. Explicit target stored in artifact metadata
     try:
         meta = artifact.workbench_meta() or {}
     except Exception:
@@ -328,49 +326,6 @@ def _infer_target_col(artifact, type_slug: str, df: pd.DataFrame) -> Optional[st
         resolved = resolve_primary_target(meta_target)
         if resolved in df.columns and pd.api.types.is_numeric_dtype(df[resolved]):
             return resolved
-
-    # 2. Downstream regression model lookup (only for AWS-backed artifacts that carry .meta)
-    if not hasattr(artifact, "meta"):
-        return None
-    try:
-        from workbench.cached.cached_meta import CachedMeta
-        from workbench.core.artifacts.model_core import ModelCore
-
-        cm = CachedMeta()
-        if type_slug == "feature_sets":
-            fs_names = {artifact.name}
-        elif type_slug == "data_sources":
-            fs_df = cm.feature_sets(details=True)
-            if fs_df is None or fs_df.empty or "Input" not in fs_df.columns:
-                return None
-            fs_names = set(fs_df.loc[fs_df["Input"] == artifact.name, "Feature Group"].dropna().tolist())
-        else:
-            return None
-
-        if not fs_names:
-            return None
-
-        models_df = cm.models(details=True)
-        if models_df is None or models_df.empty or "Input" not in models_df.columns:
-            return None
-
-        matching = models_df[models_df["Input"].isin(fs_names)]
-        if "Type" in matching.columns:
-            reg_matches = matching[matching["Type"].astype(str).str.lower().isin(_REGRESSOR_TYPES)]
-            if not reg_matches.empty:
-                matching = reg_matches
-
-        for model_name in matching["Model Group"].dropna().tolist():
-            try:
-                raw_target = ModelCore(model_name).target()
-                resolved = resolve_primary_target(raw_target) if raw_target else None
-                if resolved and resolved in df.columns and pd.api.types.is_numeric_dtype(df[resolved]):
-                    return resolved
-            except Exception as e:
-                log.debug(f"Could not inspect downstream model '{model_name}' for target: {e}")
-    except Exception as e:
-        log.debug(f"Downstream target resolution skipped for '{artifact.name}': {e}")
-
     return None
 
 
@@ -457,6 +412,15 @@ def _build_data_quality_auto_report(
         input_info=_resolve_input_info(artifact, type_slug, df=df),
     )
     report.add(sections.data_quality(dq, title="Data quality", about=artifact.name))
+    report.add(
+        sections.dataset_profile(
+            df,
+            key=key_col,
+            smiles_col=smiles_col,
+            title="Dataset profile",
+            about=artifact.name,
+        )
+    )
     return report
 
 
@@ -552,7 +516,81 @@ def _build_classifier_auto_report(model, run_name: Optional[str], generated: dat
     return report
 
 
-def _build_model_performance_auto_report(model, generated: datetime) -> Optional[Report]:
+def _build_model_readiness_section(
+    model,
+    target: str,
+    pred_df: pd.DataFrame,
+    key_col: Optional[str],
+) -> Optional[Section]:
+    """Compute a Model Readiness & Data Ceiling section for a Model's ``(FeatureSet, target)`` pair."""
+    readiness_df = None
+    fs_key = key_col
+
+    # Prefer the Model's input FeatureSet dataframe (full training table + all features/metadata)
+    if hasattr(model, "meta") and hasattr(model, "get_input"):
+        try:
+            raw_input = str(model.get_input() or "").strip()
+            if raw_input and raw_input.lower() not in {"unknown", "none", "dataframe"}:
+                from workbench.core.artifacts.feature_set_core import FeatureSetCore
+
+                fs = FeatureSetCore(raw_input)
+                if fs.exists():
+                    pulled = _pull_artifact_dataframe(fs)
+                    if isinstance(pulled, pd.DataFrame) and not pulled.empty and target in pulled.columns:
+                        readiness_df = pulled
+                        fs_key = _infer_key_col(readiness_df, artifact=fs, explicit_id_col=key_col)
+        except Exception as e:
+            log.debug(f"Could not pull input FeatureSet for model_readiness on '{model.name}': {e}")
+
+    if readiness_df is None:
+        readiness_df = pred_df
+
+    r_smiles = _infer_smiles_col(readiness_df)
+    r_features = None
+    if hasattr(model, "features"):
+        try:
+            raw_feats = model.features() or []
+            present = [
+                f for f in raw_feats if f in readiness_df.columns and pd.api.types.is_numeric_dtype(readiness_df[f])
+            ]
+            if present:
+                r_features = present
+        except Exception:
+            pass
+
+    if not r_smiles and not r_features:
+        return None
+    if len(readiness_df) < 25:
+        return None
+
+    # Use compound-level replicate key when available (e.g. udm_mol_id/compound_id/smiles) for noise floor
+    lower_map = {str(c).lower(): c for c in readiness_df.columns}
+    rep_key = next((lower_map[c] for c in ("udm_mol_id", "compound_id", "mol_id") if c in lower_map), None)
+    if rep_key is None:
+        rep_key = r_smiles or fs_key
+
+    try:
+        from workbench.algorithms.models.model_readiness import model_readiness
+        from workbench.utils.pandas_utils import noise_floor
+
+        nf = noise_floor(readiness_df, target, replicate_key=rep_key) if rep_key else None
+        mr = model_readiness(
+            readiness_df,
+            target,
+            features=r_features,
+            smiles_col=r_smiles,
+            key=fs_key,
+            replicate_key=rep_key,
+        )
+        if mr is None:
+            return None
+        return sections.model_readiness(mr, noise=nf, title="Data ceiling & model readiness", about=model.name)
+    except Exception as e:
+        log.debug(f"Skipping model_readiness section for '{model.name}': {e}")
+        return None
+
+
+def _build_model_performance_auto_report(model, generated: datetime, *, readiness: bool = True) -> Optional[Report]:
     """Build an Auto Model Performance report for a Model."""
     raw_type = getattr(model, "model_type", None)
     model_type_val = getattr(raw_type, "value", str(raw_type or "")).lower()
@@ -616,6 +654,10 @@ def _build_model_performance_auto_report(model, generated: datetime) -> Optional
         input_info=_resolve_input_info(model, "models", df=pred_df),
     )
     report.add(perf_section)
+    if readiness:
+        readiness_section = _build_model_readiness_section(model, target, pred_df, key_col)
+        if readiness_section is not None:
+            report.add(readiness_section)
     return report
 
 
@@ -647,12 +689,17 @@ def build_auto_report(
     type_slug, display_type = artifact_type_info(artifact)
     generated = generated_at or datetime.now(timezone.utc)
 
+    # Skip internal SageMaker Feature Store backing tables (the FeatureSet itself owns the report)
+    if type_slug == "data_sources" and getattr(artifact, "database", None) == "sagemaker_featurestore":
+        log.debug(f"Skipping auto report for FeatureStore backing table '{artifact.name}'.")
+        return None
+
     if type_slug in ("data_sources", "feature_sets"):
         return _build_data_quality_auto_report(
             artifact, type_slug, display_type, generated, key=key, target=target, readiness=readiness
         )
     if type_slug == "models":
-        return _build_model_performance_auto_report(artifact, generated)
+        return _build_model_performance_auto_report(artifact, generated, readiness=readiness)
     return None
 
 

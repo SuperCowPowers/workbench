@@ -739,3 +739,105 @@ def bateman_manifold(result: "BatemanQuality", title: str = "", ax=None):
     ax.set_ylabel("Cmax / (AUCinf * lambda_z)", fontsize=8, color=BODY)
     tidy(ax, title)
     return ax.figure
+
+
+def missingness_bars(profile_df: pd.DataFrame, title: str = "", max_cols: int = 10, ax=None):
+    """Horizontal bar chart of column missingness (or dtype breakdown when 0% missing)."""
+    ax = ax if ax is not None else plt.subplots(figsize=(4.2, 2.8))[1]
+    if profile_df is None or profile_df.empty:
+        tidy(ax, title)
+        return ax.figure
+
+    missing = profile_df[profile_df["missing_pct"] > 0].sort_values("missing_pct", ascending=False).head(max_cols)
+    if not missing.empty:
+        sub = missing.iloc[::-1]
+        labels = [c if len(c) <= 22 else c[:19] + "..." for c in sub["column"]]
+        vals = sub["missing_pct"].to_numpy(dtype=float)
+        bar_colors = [ACCENTS[3] if v >= 25.0 else (ACCENTS[2] if v >= 5.0 else ACCENTS[0]) for v in vals]
+        y = np.arange(len(sub))
+        ax.barh(y, vals, color=bar_colors, height=0.62, edgecolor="none")
+        ax.set_yticks(y)
+        ax.set_yticklabels(labels, fontsize=7.6, color=BODY)
+        x_hi = max(float(vals.max()) * 1.24, 5.0)
+        ax.set_xlim(0, min(108.0, x_hi))
+        for yi, v in zip(y, vals):
+            ax.text(v + x_hi * 0.02, yi, f"{v:.1f}%", va="center", ha="left", fontsize=7.4, color=INK)
+        ax.set_xlabel("Missing (%)", fontsize=8, color=BODY)
+        tidy(ax, title or "Missingness by column", grid="x")
+        return ax.figure
+
+    # 0% missing -> show crisp column type breakdown
+    counts = profile_df["kind"].value_counts()
+    sub_labels = list(counts.index)[::-1]
+    vals = [int(counts[k]) for k in sub_labels]
+    y = np.arange(len(sub_labels))
+    palette = [ACCENTS[i % len(ACCENTS)] for i in range(len(sub_labels))]
+    ax.barh(y, vals, color=palette, height=0.55, edgecolor="none")
+    ax.set_yticks(y)
+    ax.set_yticklabels(sub_labels, fontsize=8.0, color=BODY)
+    x_hi = max(vals) * 1.22 if vals else 1.0
+    ax.set_xlim(0, x_hi)
+    ax.xaxis.set_major_locator(MaxNLocator(integer=True))
+    for yi, v in zip(y, vals):
+        ax.text(v + x_hi * 0.02, yi, f"{v:,}", va="center", ha="left", fontsize=7.8, color=INK)
+    ax.set_xlabel("Columns", fontsize=8, color=BODY)
+    tidy(ax, title or "Column types (0% missing)", grid="x")
+    return ax.figure
+
+
+def similarity_histogram(nn1_sims: np.ndarray, title: str = "", ax=None):
+    """Nearest-neighbor (1-NN) chemical similarity histogram with median guide."""
+    ax = ax if ax is not None else plt.subplots(figsize=(4.2, 2.8))[1]
+    vals = np.asarray(nn1_sims, dtype=float)
+    vals = vals[np.isfinite(vals)]
+    if len(vals) == 0:
+        tidy(ax, title)
+        return ax.figure
+
+    bins = np.linspace(0.0, 1.0, 21)
+    counts, edges = np.histogram(vals, bins=bins)
+    mids = 0.5 * (edges[:-1] + edges[1:])
+    # Color bars by similarity regime: sparse OOD (<0.4) amber -> moderate teal -> dense indigo
+    bar_colors = [ACCENTS[2] if m < 0.4 else (ACCENTS[0] if m < 0.7 else ACCENTS[1]) for m in mids]
+    ax.bar(mids, counts, width=(edges[1] - edges[0]) * 0.92, color=bar_colors, edgecolor="none", alpha=0.88)
+
+    med = float(np.median(vals))
+    ax.axvline(med, color=INK, lw=1.2, ls="--", zorder=4)
+    y_top = max(float(counts.max()), 1.0) * 1.14
+    ax.set_ylim(0, y_top)
+    ax.annotate(
+        f"median {med:.2f}",
+        (med, y_top * 0.94),
+        xytext=(-4 if med > 0.65 else 4, 0),
+        textcoords="offset points",
+        ha="right" if med > 0.65 else "left",
+        va="top",
+        fontsize=7.5,
+        color=INK,
+    )
+    ax.set_xlim(0.0, 1.02)
+    ax.set_xlabel("Nearest-neighbor similarity (1-NN Ruzicka)", fontsize=8, color=BODY)
+    ax.set_ylabel("Compounds", fontsize=8, color=BODY)
+    tidy(ax, title or "Chemical space density")
+    return ax.figure
+
+
+def numeric_mini_hist(series: pd.Series, col_name: str, ax=None):
+    """Compact histogram for one numeric column in a small-multiple distribution grid."""
+    ax = ax if ax is not None else plt.subplots(figsize=(2.4, 1.6))[1]
+    vals = pd.to_numeric(series, errors="coerce").dropna().to_numpy(dtype=float)
+    vals = vals[np.isfinite(vals)]
+    label = col_name if len(col_name) <= 22 else col_name[:19] + "..."
+    if len(vals) == 0:
+        tidy(ax, label)
+        return ax.figure
+
+    n_bins = min(20, max(6, int(np.sqrt(len(vals)))))
+    ax.hist(vals, bins=n_bins, color=ACCENTS[0], alpha=0.82, edgecolor="white", lw=0.35)
+    med = float(np.median(vals))
+    ax.axvline(med, color=INK, lw=1.0, ls="--", zorder=4)
+    ax.tick_params(axis="both", labelsize=6.8)
+    ax.xaxis.set_major_locator(MaxNLocator(4))
+    ax.yaxis.set_major_locator(MaxNLocator(3, integer=True))
+    tidy(ax, f"{label}  (med {med:.3g})")
+    return ax.figure

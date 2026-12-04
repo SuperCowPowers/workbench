@@ -6,28 +6,26 @@ Workbench automatically generates and links a tailored PDF report whenever a `Da
 
 | Artifact | Auto Report | ReportStore Path | Backing Analysis |
 |---|---|---|---|
-| **DataSource** | `Auto Data Quality` | `/data_sources/<name>/auto/data_quality` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows) |
-| **FeatureSet** | `Auto Data Quality` | `/feature_sets/<name>/auto/data_quality` | `data_quality()` + `sections.data_quality()` on `pull_dataframe()` (up to 100,000 rows, AWS internal columns stripped) |
-| **Model** | `Auto Model Performance` | `/models/<name>/auto/model_performance` | `sections.performance()` for regressors; metrics & confusion matrix for classifiers |
+| **DataSource** | `Auto Data Quality` | `/data_sources/<name>/auto/data_quality` | `sections.data_quality()` + `sections.dataset_profile()` on `pull_dataframe()` (up to 100,000 rows; internal `sagemaker_featurestore` backing tables skipped) |
+| **FeatureSet** | `Auto Data Quality` | `/feature_sets/<name>/auto/data_quality` | `sections.data_quality()` + `sections.dataset_profile()` on `pull_dataframe()` (up to 100,000 rows, AWS internal columns stripped) |
+| **Model** | `Auto Model Performance` | `/models/<name>/auto/model_performance` | `sections.performance()` (with High-Residual/HTG analysis) + `sections.model_readiness()` (Data Ceiling & Model Readiness) for regressors; metrics & confusion matrix for classifiers |
 | **Endpoint** | *(none for now)* | — | Endpoints still support attaching custom reports via `endpoint.add_report(...)` |
 
-## Target Resolution for Auto Data Quality
+## Auto Data Quality & Dataset Profile
 
-`Auto Data Quality` produces the exact same full report as `data_quality_report()` — including **Target Health**, **Noise Floor**, and **Model Readiness** (OOF probes, chemical semivariogram, learning curve, compound triage) — whenever a regression target is available. It resolves the target in priority order:
+Every `DataSource` and `FeatureSet` auto report is target-independent by default so it works cleanly at creation time (even on multi-target FeatureSets):
 
-1. Explicit `target=` passed to `generate_auto_report(target="solubility")` or `build_auto_report(artifact, target="solubility")`
-2. `workbench_target` stored in the artifact's own `workbench_meta()`
-3. Downstream regression `Model` lineage via `CachedMeta` (direct child models of a `FeatureSet`, or models trained on child `FeatureSet`s of a `DataSource`)
+1. **Data Quality** — missingness, duplicates, constant/skewed columns, outlier box plots, and warning rows.
+2. **Dataset Profile** (`sections.dataset_profile()`) — KPI tiles, missingness/column-type bars, 1-NN chemical space density histogram (when `smiles` is present), small-multiple numeric distributions, and a full `Column summary` table (`profile_columns` in `DFStore`).
 
-If no target exists yet (for example, a brand-new `DataSource` before any model is trained), `Auto Data Quality` still runs all table-level data quality checks cleanly. Re-running `generate_auto_report()` after a model is trained automatically picks up the target and adds Model Readiness.
+If an explicit `target=` is passed (or `workbench_target` is set in metadata), **Noise Floor** and **Model Readiness** are also included directly.
 
-## Prediction Resolution for Auto Model Performance
+## Auto Model Performance & Data Ceiling
 
-For regression models (`REGRESSOR`, `UQ_REGRESSOR`, `ENSEMBLE_REGRESSOR`), `Auto Model Performance` pulls captured predictions in priority order:
+For regression models (`REGRESSOR`, `UQ_REGRESSOR`, `ENSEMBLE_REGRESSOR`), `Auto Model Performance` pairs two cards on Page 1:
 
-1. `model.default_inference_run()` (e.g., `full_cross_fold`, `test_inference`)
-2. `"validation"` (held-out validation split)
-3. `"training"` (out-of-fold training predictions)
+1. **Model Performance** — pulls captured predictions in priority order (`default_inference_run()` such as `full_cross_fold` -> `"validation"` -> `"training"`), resolves `FeatureSet.id_column` for error tables, and includes **High-Residual & Neighborhood (HTG) Analysis**. Calling `endpoint.cross_fold_inference()` automatically refreshes the model's auto report once `full_cross_fold` is captured.
+2. **Data Ceiling & Model Readiness** (`sections.model_readiness()`) — runs replicate noise floor, 5-fold cheap-probe benchmarks (XGBoost, Huber, Ridge, kNN), chemical semivariogram, learning curve, metadata residual shifts, and OOF compound triage on the model's exact `(FeatureSet, target)` pair.
 
 For classifiers (`CLASSIFIER`), it renders stored classification metrics and the confusion matrix. Unsupervised/transformer models or models without captured predictions return `None` cleanly without writing an empty PDF.
 
