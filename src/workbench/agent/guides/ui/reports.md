@@ -53,7 +53,7 @@ When a user asks to **publish** or **attach** a custom report to an artifact (e.
 from pathlib import Path
 from workbench.api import DataSource, FeatureSet, Model, Endpoint
 from workbench.utils.config_manager import ConfigManager
-from workbench.utils.dashboard_utils import report_url
+from workbench.utils.dashboard_utils import report_dashboard_url
 
 # Step 1: find the PDF (in report_store or recursively under BOSCO_REPORT_DIR) and ensure it is stored
 report_dir = ConfigManager().get_config("BOSCO_REPORT_DIR")
@@ -72,7 +72,7 @@ model.add_report(loc)
 
 print("Published:", loc)
 print("Linked reports:", model.get_reports())
-print("Dashboard link:", report_url(loc))                        # None if WORKBENCH_UI_URL is unset
+print("Dashboard link:", report_dashboard_url(loc))              # None if DASHBOARD_URL is unset
 ```
 
 Managing links:
