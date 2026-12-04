@@ -1045,10 +1045,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#target-resolution-for-auto-data-quality" class="md-nav__link">
+  <a href="#auto-data-quality-dataset-profile" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Target Resolution for Auto Data Quality
+        Auto Data Quality &amp; Dataset Profile
       
     </span>
   </a>
@@ -1056,10 +1056,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#prediction-resolution-for-auto-model-performance" class="md-nav__link">
+  <a href="#auto-model-performance-data-ceiling" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prediction Resolution for Auto Model Performance
+        Auto Model Performance &amp; Data Ceiling
       
     </span>
   </a>
@@ -5655,10 +5655,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#target-resolution-for-auto-data-quality" class="md-nav__link">
+  <a href="#auto-data-quality-dataset-profile" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Target Resolution for Auto Data Quality
+        Auto Data Quality &amp; Dataset Profile
       
     </span>
   </a>
@@ -5666,10 +5666,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#prediction-resolution-for-auto-model-performance" class="md-nav__link">
+  <a href="#auto-model-performance-data-ceiling" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prediction Resolution for Auto Model Performance
+        Auto Model Performance &amp; Data Ceiling
       
     </span>
   </a>
@@ -5754,19 +5754,19 @@
 <td><strong>DataSource</strong></td>
 <td><code>Auto Data Quality</code></td>
 <td><code>/data_sources/&lt;name&gt;/auto/data_quality</code></td>
-<td><code>data_quality()</code> + <code>sections.data_quality()</code> on <code>pull_dataframe()</code> (up to 100,000 rows)</td>
+<td><code>sections.data_quality()</code> + <code>sections.dataset_profile()</code> on <code>pull_dataframe()</code> (up to 100,000 rows; internal <code>sagemaker_featurestore</code> backing tables skipped)</td>
 </tr>
 <tr>
 <td><strong>FeatureSet</strong></td>
 <td><code>Auto Data Quality</code></td>
 <td><code>/feature_sets/&lt;name&gt;/auto/data_quality</code></td>
-<td><code>data_quality()</code> + <code>sections.data_quality()</code> on <code>pull_dataframe()</code> (up to 100,000 rows, AWS internal columns stripped)</td>
+<td><code>sections.data_quality()</code> + <code>sections.dataset_profile()</code> on <code>pull_dataframe()</code> (up to 100,000 rows, AWS internal columns stripped)</td>
 </tr>
 <tr>
 <td><strong>Model</strong></td>
 <td><code>Auto Model Performance</code></td>
 <td><code>/models/&lt;name&gt;/auto/model_performance</code></td>
-<td><code>sections.performance()</code> for regressors; metrics &amp; confusion matrix for classifiers</td>
+<td><code>sections.performance()</code> (with High-Residual/HTG analysis) + <code>sections.model_readiness()</code> (Data Ceiling &amp; Model Readiness) for regressors; metrics &amp; confusion matrix for classifiers</td>
 </tr>
 <tr>
 <td><strong>Endpoint</strong></td>
@@ -5776,20 +5776,18 @@
 </tr>
 </tbody>
 </table>
-<h2 id="target-resolution-for-auto-data-quality">Target Resolution for Auto Data Quality</h2>
-<p><code>Auto Data Quality</code> produces the exact same full report as <code>data_quality_report()</code> — including <strong>Target Health</strong>, <strong>Noise Floor</strong>, and <strong>Model Readiness</strong> (OOF probes, chemical semivariogram, learning curve, compound triage) — whenever a regression target is available. It resolves the target in priority order:</p>
+<h2 id="auto-data-quality-dataset-profile">Auto Data Quality &amp; Dataset Profile</h2>
+<p>Every <code>DataSource</code> and <code>FeatureSet</code> auto report is target-independent by default so it works cleanly at creation time (even on multi-target FeatureSets):</p>
 <ol>
-<li>Explicit <code>target=</code> passed to <code>generate_auto_report(target="solubility")</code> or <code>build_auto_report(artifact, target="solubility")</code></li>
-<li><code>workbench_target</code> stored in the artifact's own <code>workbench_meta()</code></li>
-<li>Downstream regression <code>Model</code> lineage via <code>CachedMeta</code> (direct child models of a <code>FeatureSet</code>, or models trained on child <code>FeatureSet</code>s of a <code>DataSource</code>)</li>
+<li><strong>Data Quality</strong> — missingness, duplicates, constant/skewed columns, outlier box plots, and warning rows.</li>
+<li><strong>Dataset Profile</strong> (<code>sections.dataset_profile()</code>) — KPI tiles, missingness/column-type bars, 1-NN chemical space density histogram (when <code>smiles</code> is present), small-multiple numeric distributions, and a full <code>Column summary</code> table (<code>profile_columns</code> in <code>DFStore</code>).</li>
 </ol>
-<p>If no target exists yet (for example, a brand-new <code>DataSource</code> before any model is trained), <code>Auto Data Quality</code> still runs all table-level data quality checks cleanly. Re-running <code>generate_auto_report()</code> after a model is trained automatically picks up the target and adds Model Readiness.</p>
-<h2 id="prediction-resolution-for-auto-model-performance">Prediction Resolution for Auto Model Performance</h2>
-<p>For regression models (<code>REGRESSOR</code>, <code>UQ_REGRESSOR</code>, <code>ENSEMBLE_REGRESSOR</code>), <code>Auto Model Performance</code> pulls captured predictions in priority order:</p>
+<p>If an explicit <code>target=</code> is passed (or <code>workbench_target</code> is set in metadata), <strong>Noise Floor</strong> and <strong>Model Readiness</strong> are also included directly.</p>
+<h2 id="auto-model-performance-data-ceiling">Auto Model Performance &amp; Data Ceiling</h2>
+<p>For regression models (<code>REGRESSOR</code>, <code>UQ_REGRESSOR</code>, <code>ENSEMBLE_REGRESSOR</code>), <code>Auto Model Performance</code> pairs two cards on Page 1:</p>
 <ol>
-<li><code>model.default_inference_run()</code> (e.g., <code>full_cross_fold</code>, <code>test_inference</code>)</li>
-<li><code>"validation"</code> (held-out validation split)</li>
-<li><code>"training"</code> (out-of-fold training predictions)</li>
+<li><strong>Model Performance</strong> — pulls captured predictions in priority order (<code>default_inference_run()</code> such as <code>full_cross_fold</code> -&gt; <code>"validation"</code> -&gt; <code>"training"</code>), resolves <code>FeatureSet.id_column</code> for error tables, and includes <strong>High-Residual &amp; Neighborhood (HTG) Analysis</strong>. Calling <code>endpoint.cross_fold_inference()</code> automatically refreshes the model's auto report once <code>full_cross_fold</code> is captured.</li>
+<li><strong>Data Ceiling &amp; Model Readiness</strong> (<code>sections.model_readiness()</code>) — runs replicate noise floor, 5-fold cheap-probe benchmarks (XGBoost, Huber, Ridge, kNN), chemical semivariogram, learning curve, metadata residual shifts, and OOF compound triage on the model's exact <code>(FeatureSet, target)</code> pair.</li>
 </ol>
 <p>For classifiers (<code>CLASSIFIER</code>), it renders stored classification metrics and the confusion matrix. Unsupervised/transformer models or models without captured predictions return <code>None</code> cleanly without writing an empty PDF.</p>
 <h2 id="running-refreshing-manually">Running &amp; Refreshing Manually</h2>
