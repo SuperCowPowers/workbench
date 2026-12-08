@@ -79,11 +79,17 @@ class ArtifactTimes:
     # -- clients --------------------------------------------------------------
 
     def client(self, name: str):
-        """A cached boto3 client bound to this instance's session."""
+        """A cached boto3 client bound to this instance's session.
+
+        Adaptive retries: a plan makes one lookup per artifact in quick succession, and
+        shares the account's API rate limits with whatever Batch jobs are running.
+        """
         import boto3  # lazy: from the Lambda runtime / workbench's boto3
+        from botocore.config import Config
 
         if name not in self._clients:
-            self._clients[name] = (self._session or boto3).client(name)
+            retries = Config(retries={"mode": "adaptive", "max_attempts": 10})
+            self._clients[name] = (self._session or boto3).client(name, config=retries)
         return self._clients[name]
 
     def public_s3(self):
