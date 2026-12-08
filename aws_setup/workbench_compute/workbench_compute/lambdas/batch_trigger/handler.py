@@ -2,8 +2,9 @@
 
 This Lambda handles job dependencies by:
 1. Reading the artifact outputs/inputs from the SQS message body
-2. Querying Batch for active jobs that produce the artifacts this job needs
-3. Submitting with dependsOn to ensure proper execution order
+2. Querying Batch for active jobs and the artifacts they produce
+3. Skipping the submit when an active job already produces one of this job's outputs
+4. Submitting with dependsOn to ensure proper execution order
 """
 
 import json
@@ -22,42 +23,29 @@ JOB_DEFINITIONS = {
 }
 
 
-def find_active_jobs_with_output(output_name: str) -> list[str]:
-    """Find all active Batch jobs that produce the specified artifact.
+def active_jobs_by_output() -> dict[str, list[str]]:
+    """Map each artifact ref to the active Batch jobs that produce it.
 
-    Queries for jobs in PENDING, RUNNABLE, STARTING, or RUNNING status
-    that have the matching artifact ref in their environment.
-
-    Args:
-        output_name (str): The artifact ref to look for (e.g., "fs:aqsol_features")
+    Covers every job in SUBMITTED, PENDING, RUNNABLE, STARTING, or RUNNING status, reading
+    the refs from the PIPELINE_OUTPUTS variable in the job's container environment.
 
     Returns:
-        list[str]: List of job IDs that produce this artifact
+        dict[str, list[str]]: artifact ref (e.g., "fs:aqsol_features") -> job IDs producing it
     """
-    active_statuses = ["SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"]
     job_ids = []
+    paginator = batch.get_paginator("list_jobs")
+    for status in ["SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING"]:
+        for page in paginator.paginate(jobQueue=JOB_QUEUE, jobStatus=status):
+            job_ids.extend(job["jobId"] for job in page["jobSummaryList"])
 
-    for status in active_statuses:
-        try:
-            response = batch.list_jobs(jobQueue=JOB_QUEUE, jobStatus=status)
-            for job_summary in response.get("jobSummaryList", []):
-                job_id = job_summary["jobId"]
-                # Get job details to check the outputs
-                job_detail = batch.describe_jobs(jobs=[job_id])["jobs"]
-                if job_detail:
-                    job = job_detail[0]
-                    # Check container environment for PIPELINE_OUTPUTS
-                    env_vars = job.get("container", {}).get("environment", [])
-                    for env in env_vars:
-                        if env.get("name") == "PIPELINE_OUTPUTS":
-                            job_outputs = env.get("value", "").split(",")
-                            if output_name in job_outputs:
-                                job_ids.append(job_id)
-                                break
-        except Exception as e:
-            print(f"Warning: Error listing jobs with status {status}: {e}")
-
-    return job_ids
+    producers: dict[str, list[str]] = {}
+    for i in range(0, len(job_ids), 100):  # describe_jobs takes at most 100 IDs
+        for job in batch.describe_jobs(jobs=job_ids[i : i + 100])["jobs"]:
+            for env in job.get("container", {}).get("environment", []):
+                if env.get("name") == "PIPELINE_OUTPUTS":
+                    for ref in filter(None, env.get("value", "").split(",")):
+                        producers.setdefault(ref, []).append(job["jobId"])
+    return producers
 
 
 def lambda_handler(event, context):
@@ -73,6 +61,14 @@ def lambda_handler(event, context):
             # Read dependency info from message
             outputs = message.get("outputs", [])
             inputs = message.get("inputs", [])
+
+            # An active job already produces these outputs: a second one would only rebuild
+            # the same artifacts and collide with the first when it registers them
+            producers = active_jobs_by_output()
+            duplicates = sorted({job_id for ref in outputs for job_id in producers.get(ref, [])})
+            if duplicates:
+                print(f"Skipping {script_path}: active job(s) {duplicates} already produce {outputs}")
+                continue
 
             script_name = script_path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".py")
             job_name = f"workbench_{script_name}_{datetime.now():%Y%m%d_%H%M%S}"
@@ -101,12 +97,7 @@ def lambda_handler(event, context):
 
             # If this job has inputs, look for jobs that produce those outputs
             if inputs:
-                dependency_job_ids = []
-                for input_name in inputs:
-                    dependency_job_ids.extend(find_active_jobs_with_output(input_name))
-
-                # Deduplicate job IDs
-                dependency_job_ids = list(set(dependency_job_ids))
+                dependency_job_ids = sorted({job_id for ref in inputs for job_id in producers.get(ref, [])})
 
                 if dependency_job_ids:
                     # Add dependencies (up to 20 supported by AWS Batch)
