@@ -984,6 +984,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#output-scaling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output scaling
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#multi-target-models" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5854,6 +5865,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#output-scaling" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output scaling
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#multi-target-models" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5971,7 +5993,7 @@ back in the units you measured.</p>
 what each one refuses. <code>log10</code> needs <code>y + offset &gt; 0</code>, <code>logit</code> needs <code>0 &lt; y &lt; ceiling</code>, and
 <code>arcsinh</code> accepts every real number.</p>
 <h2 id="setting-one">Setting one</h2>
-<p>Two hyperparameters on an otherwise normal <code>to_model()</code> call:</p>
+<p>Set on an otherwise normal <code>to_model()</code> call:</p>
 <div class="language-python highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">workbench.api</span><span class="w"> </span><span class="kn">import</span> <span class="n">FeatureSet</span><span class="p">,</span> <span class="n">ModelType</span><span class="p">,</span> <span class="n">ModelFramework</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="n">fs</span> <span class="o">=</span> <span class="n">FeatureSet</span><span class="p">(</span><span class="s2">"mppb_raw"</span><span class="p">)</span>
@@ -6008,7 +6030,12 @@ what each one refuses. <code>log10</code> needs <code>y + offset &gt; 0</code>, 
 <tr>
 <td><code>prediction_bounds</code></td>
 <td><code>None</code></td>
-<td><code>[low, high]</code> clip on the predictions, applied after the inverse</td>
+<td><code>[low, high]</code> clip on the predictions, applied after the inverse (and any <code>output_scaling</code>)</td>
+</tr>
+<tr>
+<td><code>output_scaling</code></td>
+<td><code>None</code></td>
+<td>inference-time power-law scaling <code>(df[column] / reference) ** exponent</code> for condition-normalized targets</td>
 </tr>
 </tbody>
 </table>
@@ -6321,14 +6348,70 @@ free.</p>
 would shrink it exactly where predictions pile up at a bound, and UQ calibrates
 <code>expected_residual</code> and <code>confidence</code> off that spread. The quantiles never reach past a bound. A target that keeps hitting its bound
 wants a <code>logit</code>, whose inverse is bounded by construction, rather than a clip.</p>
+<h2 id="output-scaling">Output scaling</h2>
+<p>When a model trains on a <strong>condition-normalized</strong> target — for example, mouse PK Cmax or AUC
+normalized to a reference dose of 5 mg/kg — the consumer should not have to know the model's
+internal normalization or apply a post-hoc scale factor. <code>output_scaling</code> keeps that logic
+inside the endpoint:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">model</span> <span class="o">=</span> <span class="n">fs</span><span class="o">.</span><span class="n">to_model</span><span class="p">(</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>    <span class="n">name</span><span class="o">=</span><span class="s2">"cmax-mouse-xgb"</span><span class="p">,</span>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>    <span class="n">model_type</span><span class="o">=</span><span class="n">ModelType</span><span class="o">.</span><span class="n">UQ_REGRESSOR</span><span class="p">,</span>
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>    <span class="n">model_framework</span><span class="o">=</span><span class="n">ModelFramework</span><span class="o">.</span><span class="n">XGBOOST</span><span class="p">,</span>
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>    <span class="n">target_column</span><span class="o">=</span><span class="s2">"cmax_ng_per_ml"</span><span class="p">,</span>
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>    <span class="n">feature_list</span><span class="o">=</span><span class="n">features</span><span class="p">,</span>
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>    <span class="n">hyperparameters</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>        <span class="s2">"target_transform"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">,</span>
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>        <span class="s2">"output_scaling"</span><span class="p">:</span> <span class="p">{</span>
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>            <span class="s2">"column"</span><span class="p">:</span> <span class="s2">"dose_mg_per_kg"</span><span class="p">,</span>   <span class="c1"># optional input column (case-insensitive)</span>
+</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>            <span class="s2">"reference"</span><span class="p">:</span> <span class="mf">5.0</span><span class="p">,</span>             <span class="c1"># condition the model was trained at</span>
+</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>            <span class="s2">"exponent"</span><span class="p">:</span> <span class="mf">0.80</span><span class="p">,</span>             <span class="c1"># optional, defaults to 1.0 (linear)</span>
+</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>        <span class="p">},</span>
+</span><span id="__span-8-14"><a id="__codelineno-8-14" name="__codelineno-8-14" href="#__codelineno-8-14"></a>        <span class="s2">"prediction_bounds"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span>
+</span><span id="__span-8-15"><a id="__codelineno-8-15" name="__codelineno-8-15" href="#__codelineno-8-15"></a>    <span class="p">},</span>
+</span><span id="__span-8-16"><a id="__codelineno-8-16" name="__codelineno-8-16" href="#__codelineno-8-16"></a><span class="p">)</span>
+</span><span id="__span-8-17"><a id="__codelineno-8-17" name="__codelineno-8-17" href="#__codelineno-8-17"></a>
+</span><span id="__span-8-18"><a id="__codelineno-8-18" name="__codelineno-8-18" href="#__codelineno-8-18"></a><span class="n">end</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">to_endpoint</span><span class="p">()</span>
+</span><span id="__span-8-19"><a id="__codelineno-8-19" name="__codelineno-8-19" href="#__codelineno-8-19"></a><span class="n">end</span><span class="o">.</span><span class="n">inference</span><span class="p">(</span><span class="n">smiles_df</span><span class="p">)</span>                  <span class="c1"># no dose column -&gt; returns 5 mg/kg predictions</span>
+</span><span id="__span-8-20"><a id="__codelineno-8-20" name="__codelineno-8-20" href="#__codelineno-8-20"></a><span class="n">end</span><span class="o">.</span><span class="n">inference</span><span class="p">(</span><span class="n">smiles_and_dose_df</span><span class="p">)</span>         <span class="c1"># dose_mg_per_kg=30 -&gt; scaled by (30 / 5) ** 0.80</span>
+</span></code></pre></div>
+<p>At inference time, each row is multiplied by <code>(df[column] / reference) ** exponent</code>:</p>
+<ul>
+<li><strong>Optional input</strong>: if <code>column</code> is absent from the inference DataFrame, or <code>NaN</code> for a row,
+  that row defaults to <code>reference</code> (scale factor <code>1.0</code>). Existing callers that pass only
+  <code>smiles</code> keep working unchanged.</li>
+<li><strong>No hardcoded column name</strong>: <code>column</code> is part of the hyperparameter, so models in different
+  units (<code>dose_mg_per_kg</code>, <code>dose_ug</code>, <code>conc_uM</code>) declare whichever input column they expect.
+  Column matching is exact-first, then case-insensitive; non-positive or non-finite values
+  raise <code>ValueError</code>.</li>
+<li><strong>Pipeline order</strong>: <code>inverse()</code> → <code>output_scaling</code> (inference only) → <code>prediction_bounds</code>.
+  Clipping runs last so physical bounds (<code>[0, None]</code>, <code>[0, 100]</code>) hold at every requested
+  condition.</li>
+<li><strong>Training &amp; evaluation</strong>: OOF and held-out validation frames do <strong>not</strong> apply
+  <code>output_scaling</code>, so training metrics stay on the reference-normalized target even if the
+  FeatureSet carries the condition column.</li>
+<li><strong>UQ &amp; panels</strong>: scaling applies to <code>prediction</code>, all <code>q_*</code> quantiles, and
+  <code>neighbor_target_mean</code>, preserving quantile ordering because the scale factor is strictly
+  positive; model-space spreads (<code>prediction_std</code>, <code>expected_residual</code>) stay untouched. In a
+  <code>MetaEndpoint</code> panel, extra input columns pass through to every child automatically, so
+  passing <code>dose_mg_per_kg</code> to a PK panel scales <code>cmax</code> and <code>auc</code> while leaving <code>tmax</code> and
+  <code>half_life</code> untouched.</li>
+<li><strong>Target naming convention</strong>: name targets that use <code>output_scaling</code> for the <em>reported</em>
+  quantity (<code>cmax_ng_per_ml</code>, <code>auc_ng_h_per_ml</code>) rather than baking the reference condition
+  into the column name (avoid <code>_at_5mpk</code>), since the endpoint returns predictions at whatever
+  condition the caller supplies.</li>
+</ul>
 <h2 id="multi-target-models">Multi-target models</h2>
 <p>A single spec applies to every target. Since a multi-target model usually carries targets in
 different units, a <code>{target_column: spec}</code> mapping sets them one at a time, and targets it
-omits get identity:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">hyperparameters</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>    <span class="s2">"target_transform"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"ksol"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">,</span> <span class="s2">"mppb"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"name"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">,</span> <span class="s2">"offset"</span><span class="p">:</span> <span class="mf">0.1</span><span class="p">}},</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>    <span class="s2">"prediction_bounds"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"mppb"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="mf">100.0</span><span class="p">]},</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="p">}</span>
+omits get identity (or no bounds / no scaling):</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">hyperparameters</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>    <span class="s2">"target_transform"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"cmax"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">,</span> <span class="s2">"auc"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">,</span> <span class="s2">"tmax"</span><span class="p">:</span> <span class="s2">"log10"</span><span class="p">},</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>    <span class="s2">"output_scaling"</span><span class="p">:</span> <span class="p">{</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>        <span class="s2">"cmax"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"column"</span><span class="p">:</span> <span class="s2">"dose_mg_per_kg"</span><span class="p">,</span> <span class="s2">"reference"</span><span class="p">:</span> <span class="mf">5.0</span><span class="p">,</span> <span class="s2">"exponent"</span><span class="p">:</span> <span class="mf">0.80</span><span class="p">},</span>
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>        <span class="s2">"auc"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"column"</span><span class="p">:</span> <span class="s2">"dose_mg_per_kg"</span><span class="p">,</span> <span class="s2">"reference"</span><span class="p">:</span> <span class="mf">5.0</span><span class="p">,</span> <span class="s2">"exponent"</span><span class="p">:</span> <span class="mf">1.0</span><span class="p">},</span>
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>    <span class="p">},</span>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>    <span class="s2">"prediction_bounds"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"cmax"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">],</span> <span class="s2">"auc"</span><span class="p">:</span> <span class="p">[</span><span class="mf">0.0</span><span class="p">,</span> <span class="kc">None</span><span class="p">]},</span>
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a><span class="p">}</span>
 </span></code></pre></div>
 <h2 id="what-inference-gives-back">What inference gives back</h2>
 <table>
