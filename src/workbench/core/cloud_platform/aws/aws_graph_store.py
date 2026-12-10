@@ -55,8 +55,11 @@ class AWSGraphStore:
             pd.DataFrame: DataFrame with details like location, size, and last modified date.
         """
         try:
-            response = self.s3_client.list_objects_v2(Bucket=self.workbench_bucket, Prefix=self.path_prefix)
-            if "Contents" not in response:
+            # Paginate: a single list_objects_v2 call caps at 1000 keys
+            paginator = self.s3_client.get_paginator("list_objects_v2")
+            pages = paginator.paginate(Bucket=self.workbench_bucket, Prefix=self.path_prefix)
+            objects = [obj for page in pages for obj in page.get("Contents", [])]
+            if not objects:
                 return pd.DataFrame(columns=["location", "s3_file", "size", "modified"])
 
             data = [
@@ -66,7 +69,7 @@ class AWSGraphStore:
                     "size": obj["Size"],
                     "modified": obj["LastModified"],
                 }
-                for obj in response["Contents"]
+                for obj in objects
             ]
             return pd.DataFrame(data)
         except Exception as e:

@@ -385,8 +385,13 @@ def para(
     x: float = L,
     lead: float = 0.0155,
     gap: float = 0.010,
+    max_width: Optional[float] = None,
 ) -> float:
     """Wrapped prose. Blank lines in `text` become paragraph breaks.
+
+    `width` wraps by character count, which only bounds the rendered width for one face.
+    Pass `max_width` (figure fraction) when a line must stop short of something beside it:
+    the wrap then tightens until every line measures within it.
 
     Keep any one block to about four lines -- a full page of paragraphs is skipped by
     every reader who matters.
@@ -395,7 +400,11 @@ def para(
         if not block.strip():
             y -= gap
             continue
-        for line in textwrap.wrap(block, width) or [""]:
+        lines, chars = textwrap.wrap(block, width), width
+        while max_width and chars > 1 and any(text_width(line, size) > max_width for line in lines):
+            chars -= 1
+            lines = textwrap.wrap(block, chars)
+        for line in lines or [""]:
             fig.text(x, y, line, fontsize=size, color=color, va="top")
             y -= lead
         y -= gap * 0.4

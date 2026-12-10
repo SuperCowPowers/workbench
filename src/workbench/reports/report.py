@@ -777,11 +777,13 @@ class Report:
             y -= 0.041
         size, lead = (9.0, 0.0145) if card.hero is not None else (11.2, 0.0185)
         chars = (CARD_TEXT_WIDTH if card.hero is not None else 54) // (2 if half else 1)
-        pages.para(fig, y, card.headline, size=size, width=chars, color=pages.INK, x=x, lead=lead)
+        beside_chart = card.chart is not None and not half
+        reach = CARD_CHART_X - 0.03 - x if beside_chart else None  # stop short of the chart slot
+        pages.para(fig, y, card.headline, size=size, width=chars, color=pages.INK, x=x, lead=lead, max_width=reach)
         if card.stats:
             stats = [(k, str(v)) for k, v in card.stats[: 2 if half else 4]]
             pages.stat_row(fig, x, y0 + 0.041, stats, dx=0.11)
-        if card.chart is not None and not half:
+        if beside_chart:
             slot = (CARD_CHART_X - 0.02, y0 + 0.005, x1 - CARD_PAD, top - 0.028)
             pages.CardPlot(slot).draw(fig, card.chart)
         return page

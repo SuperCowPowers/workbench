@@ -136,13 +136,16 @@ class DFStoreCore:
             include_cache (bool, optional): Include cache objects in the details (Defaults to False)
         """
         try:
-            response = self.s3_client.list_objects_v2(Bucket=self.workbench_bucket, Prefix=self.path_prefix)
-            if "Contents" not in response:
+            # Paginate: a single list_objects_v2 call caps at 1000 keys
+            paginator = self.s3_client.get_paginator("list_objects_v2")
+            pages = paginator.paginate(Bucket=self.workbench_bucket, Prefix=self.path_prefix)
+            objects = [obj for page in pages for obj in page.get("Contents", [])]
+            if not objects:
                 return pd.DataFrame(columns=["location", "s3_file", "size", "modified"])
 
             # Collect details for each object
             data = []
-            for obj in response["Contents"]:
+            for obj in objects:
                 full_key = obj["Key"]
 
                 # Reverse logic: Strip the bucket/prefix in the front and .parquet in the end
@@ -298,18 +301,16 @@ class DFStoreCore:
         s3_prefix = re.sub(r"/+", "/", f"{self.path_prefix}/{location}")  # Collapse slashes
         s3_prefix = s3_prefix.rstrip("/") + "/"  # Ensure the prefix ends with a slash
 
-        # List all objects under the given prefix
+        # Wrangler paginates the listing and batches the deletes (S3 caps both at 1000 keys)
         try:
-            response = self.s3_client.list_objects_v2(Bucket=self.workbench_bucket, Prefix=s3_prefix)
-            if "Contents" not in response:
+            s3_uri = f"s3://{self.workbench_bucket}/{s3_prefix}"
+            paths = wr.s3.list_objects(s3_uri, boto3_session=self.boto3_session)
+            if not paths:
                 self.log.info(f"No data found under '{s3_prefix}' to delete.")
                 return
 
-            # Gather all keys to delete
-            keys = [{"Key": obj["Key"]} for obj in response["Contents"]]
-            response = self.s3_client.delete_objects(Bucket=self.workbench_bucket, Delete={"Objects": keys})
-            for response in response.get("Deleted", []):
-                self.log.info(f"Deleted: {response['Key']}")
+            wr.s3.delete_objects(paths, boto3_session=self.boto3_session)
+            self.log.info(f"Deleted {len(paths)} objects under '{s3_prefix}'")
 
         except Exception as e:
             self.log.error(f"Failed to delete data recursively at '{location}': {e}")
