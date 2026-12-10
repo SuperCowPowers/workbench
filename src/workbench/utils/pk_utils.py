@@ -36,6 +36,12 @@ IV_ROUTES = {"IV"}
 # Terminal-slope fits within this adjusted R² of the best one count as tied; the longest wins.
 LAMBDA_Z_R2_TOLERANCE = 1e-4
 
+# Precomputed lookup table for u = ln(r) / (r - 1), r = ka / ke > 1 (monotonically decreasing in r).
+_R_GRID = 1.0 + np.geomspace(1e-6, 1e6, 2500)
+_U_GRID = np.log(_R_GRID) / (_R_GRID - 1.0)
+_U_ASC = _U_GRID[::-1]
+_LOG_RM1_ASC = np.log(_R_GRID[::-1] - 1.0)
+
 NCA_COLUMNS = [
     "n_points",
     "n_blq",
@@ -81,6 +87,85 @@ def bateman_tmax(ke, ka):
     with np.errstate(divide="ignore", invalid="ignore"):
         general = np.log(ka / ke) / (ka - ke)
     return np.where(np.abs(ka - ke) < 1e-9, 1.0 / ke, general)[()]
+
+
+def solve_ka_ke(tmax, t_half):
+    """Solve oral (Tmax, terminal t½) for one-compartment Bateman rates (ke, ka), 1/h.
+
+    Solves ``ke * tmax = ln(r) / (r - 1)`` for ``r = ka / ke > 1`` using a precomputed
+    lookup table plus two Newton-Raphson steps (~1e-12 accuracy). Where ``tmax >= t_half / ln(2)``
+    (outside the 1-compartment Bateman feasible region), clamps to the double-root limit
+    ``ka = ke = 1 / tmax`` that still peaks at exact ``tmax``. Broadcasts over scalars or arrays.
+
+    Args:
+        tmax (float or array-like): Time to peak concentration, h.
+        t_half (float or array-like): Terminal half-life, h.
+
+    Returns:
+        tuple: ``(ke, ka)`` in 1/h, matching the broadcast shape of ``tmax`` and ``t_half``.
+    """
+    tm = np.asarray(tmax, dtype=float)
+    th = np.asarray(t_half, dtype=float)
+    tm, th = np.broadcast_arrays(tm, th)
+    ke = np.log(2.0) / th
+    u = ke * tm
+    clamped = u >= 1.0 - 1e-6
+    u_safe = np.clip(u, _U_ASC[0], _U_ASC[-1])
+    r = 1.0 + np.exp(np.interp(u_safe, _U_ASC, _LOG_RM1_ASC))
+    for _ in range(2):
+        g = np.log(r) - u_safe * (r - 1.0)
+        dg = 1.0 / r - u_safe
+        r = np.maximum(1.0 + 1e-9, r - g / dg)
+    ke_out = np.where(clamped, 1.0 / tm, ke)[()]
+    ka_out = np.where(clamped, 1.0 / tm, r * ke)[()]
+    return ke_out, ka_out
+
+
+def bateman_unit_peak(t, ke, ka, tmax):
+    """Unit-peak Bateman shape S(t) normalized so S(tmax) = 1. Broadcasts over all arguments."""
+    t = np.asarray(t, dtype=float)
+    ke, ka, tmax = np.asarray(ke, dtype=float), np.asarray(ka, dtype=float), np.asarray(tmax, dtype=float)
+    close = np.abs(ka - ke) < 1e-6
+    with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+        peak = np.exp(-ke * tmax) - np.exp(-ka * tmax)
+        general = (np.exp(-ke * t) - np.exp(-ka * t)) / peak
+    limit = (t / tmax) * np.exp(1.0 - t / tmax)
+    return np.where(close, limit, general)[()]
+
+
+def bateman_unit_peak_auc(ke, ka, tmax):
+    """Exact integral from 0 to infinity of ``bateman_unit_peak(t, ke, ka, tmax)``."""
+    ke, ka, tmax = np.asarray(ke, dtype=float), np.asarray(ka, dtype=float), np.asarray(tmax, dtype=float)
+    close = np.abs(ka - ke) < 1e-6
+    return np.where(close, np.e * tmax, np.exp(ke * tmax) / ke)[()]
+
+
+def bateman_from_exposure(t, tmax, t_half, cmax=None, auc=None):
+    """Reconstruct a one-compartment oral curve C(t) from exposure summaries (Tmax, t½, Cmax or AUC).
+
+    Solves ``(tmax, t_half) -> (ke, ka)`` for the unit-peak Bateman shape and scales amplitude
+    to match either ``cmax`` (peak-anchored) or ``auc`` (area-anchored). Supply exactly one of
+    ``cmax`` or ``auc``; output units match the supplied anchor (e.g., ng/mL if ``cmax`` is
+    ng/mL or ``auc`` is ng·h/mL with ``t`` in hours).
+
+    Args:
+        t (float or array-like): Time points, h. Broadcasts with parameter arrays.
+        tmax (float or array-like): Time to peak concentration, h.
+        t_half (float or array-like): Terminal half-life, h.
+        cmax (float or array-like, optional): Peak concentration anchor.
+        auc (float or array-like, optional): Total area (AUCinf) anchor.
+
+    Returns:
+        np.ndarray or float: Concentration C(t) in the anchor's concentration units.
+    """
+    if (cmax is None) == (auc is None):
+        raise ValueError("Specify exactly one of `cmax` or `auc` to anchor the Bateman curve.")
+    ke, ka = solve_ka_ke(tmax, t_half)
+    shape = bateman_unit_peak(t, ke, ka, tmax)
+    if cmax is not None:
+        return (np.asarray(cmax, dtype=float) * shape)[()]
+    area = bateman_unit_peak_auc(ke, ka, tmax)
+    return ((np.asarray(auc, dtype=float) / area) * shape)[()]
 
 
 def elimination_rate(params: pd.DataFrame) -> np.ndarray:

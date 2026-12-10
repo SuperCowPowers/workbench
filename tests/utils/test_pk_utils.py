@@ -8,12 +8,16 @@ from workbench.utils.pk_utils import (
     HARD_CHECKS,
     auc_u_error_terms,
     bateman_concentration,
+    bateman_from_exposure,
     bateman_tmax,
+    bateman_unit_peak,
+    bateman_unit_peak_auc,
     curve_fold_error,
     exposure,
     nca,
     nca_parameters,
     plausibility_flags,
+    solve_ka_ke,
     unbound_concentration,
 )
 
@@ -221,3 +225,44 @@ def test_nca_parameters_recover_the_generating_values():
     # IV curves carry no F, extravascular curves no CL, and a PO curve with no IV partner no F
     assert np.isnan(params.loc["iv", "f_percent"]) and np.isnan(params.loc["po", "cl_ml_min_kg"])
     assert np.isnan(params.loc["orphan", "f_percent"])
+
+
+def test_solve_ka_ke_inverts_bateman_tmax():
+    """solve_ka_ke recovers (ke, ka) to high accuracy across normal and clamped regimes."""
+    ke_true = np.array([0.05, 0.25, 0.8])
+    ka_true = np.array([1.5, 2.0, 4.0])
+    tmax = bateman_tmax(ke_true, ka_true)
+    t_half = np.log(2.0) / ke_true
+
+    ke_hat, ka_hat = solve_ka_ke(tmax, t_half)
+    assert ke_hat == pytest.approx(ke_true, rel=1e-9)
+    assert ka_hat == pytest.approx(ka_true, rel=1e-6)
+    assert bateman_tmax(ke_hat, ka_hat) == pytest.approx(tmax, rel=1e-9)
+
+    # Scalar call and clamped infeasible regime (tmax >= t_half / ln(2))
+    ke_c, ka_c = solve_ka_ke(3.0, 1.0)
+    assert ke_c == pytest.approx(1.0 / 3.0)
+    assert ka_c == pytest.approx(1.0 / 3.0)
+
+
+def test_bateman_from_exposure_cmax_and_auc_anchors():
+    """Cmax-anchored and AUC-anchored exposure curves hit exact peak, Tmax, and integral."""
+    t = np.linspace(0.0, 120.0, 120_001)
+    tmax, t_half, cmax = 1.5, 4.0, 500.0
+    c_peak = bateman_from_exposure(t, tmax, t_half, cmax=cmax)
+    assert c_peak.max() == pytest.approx(cmax, rel=1e-5)
+    assert t[c_peak.argmax()] == pytest.approx(tmax, rel=1e-3)
+
+    ke, ka = solve_ka_ke(tmax, t_half)
+    expected_auc = cmax * bateman_unit_peak_auc(ke, ka, tmax)
+    assert np.trapezoid(c_peak, t) == pytest.approx(expected_auc, rel=1e-3)
+
+    # Area-anchored curve with the same AUC matches the Cmax-anchored curve identically
+    c_auc = bateman_from_exposure(t, tmax, t_half, auc=expected_auc)
+    assert c_auc == pytest.approx(c_peak, rel=1e-6)
+    assert bateman_unit_peak(tmax, ke, ka, tmax) == pytest.approx(1.0)
+
+    with pytest.raises(ValueError):
+        bateman_from_exposure(t, tmax, t_half)
+    with pytest.raises(ValueError):
+        bateman_from_exposure(t, tmax, t_half, cmax=cmax, auc=expected_auc)
