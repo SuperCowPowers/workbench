@@ -35,11 +35,16 @@ def test_fit_residual_copula_recovers_correlation_and_is_psd():
     n = 500
     cov = np.array([[1.0, 0.7, -0.4], [0.7, 1.0, -0.2], [-0.4, -0.2, 1.0]])
     err = rng.multivariate_normal(np.zeros(3), cov, size=n)
-    oof = pd.DataFrame({
-        "a_obs": np.zeros(n), "a_prediction": err[:, 0],
-        "b_obs": np.zeros(n), "b_prediction": err[:, 1],
-        "c_obs": 10.0 ** np.ones(n), "c_prediction": 10.0 ** (1.0 + 0.2 * err[:, 2]),
-    })
+    oof = pd.DataFrame(
+        {
+            "a_obs": np.zeros(n),
+            "a_prediction": err[:, 0],
+            "b_obs": np.zeros(n),
+            "b_prediction": err[:, 1],
+            "c_obs": 10.0 ** np.ones(n),
+            "c_prediction": 10.0 ** (1.0 + 0.2 * err[:, 2]),
+        }
+    )
     sigma = fit_residual_copula(oof, ["a", "b", "c"], log_heads={"a", "b"})
     assert sigma.shape == (3, 3)
     assert np.allclose(np.diag(sigma), 1.0)
@@ -108,8 +113,12 @@ def test_propagate_exposure_and_conformal_roundtrip():
         )
 
     raw = propagate_function_uq(
-        row, ["cmax", "log_tmax", "log_thalf"], np.eye(3), m2_fn,
-        log_heads={"log_tmax", "log_thalf"}, bounds={"cmax": (1.0, None)},
+        row,
+        ["cmax", "log_tmax", "log_thalf"],
+        np.eye(3),
+        m2_fn,
+        log_heads={"log_tmax", "log_thalf"},
+        bounds={"cmax": (1.0, None)},
     )
     assert raw["pt"].shape == (5,)
     assert np.all(raw["lo_80"] <= raw["lo_50"])
@@ -120,8 +129,12 @@ def test_propagate_exposure_and_conformal_roundtrip():
     assert scale == pytest.approx(2.0, abs=0.02)
 
     cal = ConformalBandCalibrator(
-        heads=("a", "b"), corr=np.array([[1.0, 0.3], [0.3, 1.0]]),
-        scale_50=1.05, scale_80=1.25, log_heads=("a",), bounds={"b": (0.5, 150.0)},
+        heads=("a", "b"),
+        corr=np.array([[1.0, 0.3], [0.3, 1.0]]),
+        scale_50=1.05,
+        scale_80=1.25,
+        log_heads=("a",),
+        bounds={"b": (0.5, 150.0)},
         metadata={"panel": "demo"},
     )
     restored = ConformalBandCalibrator.from_dict(cal.to_dict())

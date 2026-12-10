@@ -276,17 +276,32 @@ class ConformalBandCalibrator:
     ) -> Dict[str, np.ndarray]:
         """Compute point curve + calibrated 50% and 80% physics-preserving bands."""
         b80 = propagate_function_uq(
-            row, self.heads, self.corr, eval_fn,
-            scale=self.scale_80, log_heads=self.log_heads, n_samples=n_samples,
-            seed=seed, bounds=self.bounds, pos_floor=pos_floor,
+            row,
+            self.heads,
+            self.corr,
+            eval_fn,
+            scale=self.scale_80,
+            log_heads=self.log_heads,
+            n_samples=n_samples,
+            seed=seed,
+            bounds=self.bounds,
+            pos_floor=pos_floor,
         )
         if abs(self.scale_50 - self.scale_80) < 1e-3:
             b50 = b80
         else:
             b50 = propagate_function_uq(
-                row, self.heads, self.corr, eval_fn,
-                point_override=b80["pt"], scale=self.scale_50, log_heads=self.log_heads,
-                n_samples=n_samples, seed=seed, bounds=self.bounds, pos_floor=pos_floor,
+                row,
+                self.heads,
+                self.corr,
+                eval_fn,
+                point_override=b80["pt"],
+                scale=self.scale_50,
+                log_heads=self.log_heads,
+                n_samples=n_samples,
+                seed=seed,
+                bounds=self.bounds,
+                pos_floor=pos_floor,
             )
         return {
             "pt": b80["pt"],
