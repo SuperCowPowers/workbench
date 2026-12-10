@@ -129,7 +129,7 @@ def test_shipped_templates_generate_valid_python():
         assert json.loads(payloads[0]) == params["hyperparameters"], framework
 
 
-@pytest.mark.parametrize("key", ["target_transform", "prediction_bounds"])
+@pytest.mark.parametrize("key", ["target_transform", "prediction_bounds", "output_scaling"])
 def test_target_transform_keys_cannot_be_searched_by_hpo(key):
     """Trials train on the transform set before the search, so a searched one would not match inference."""
     from workbench.core.model_types import ModelFramework, ModelType
@@ -142,3 +142,27 @@ def test_target_transform_keys_cannot_be_searched_by_hpo(key):
     }
     with pytest.raises(ValueError, match="cannot be searched by HPO"):
         _check_target_transform_support(params, ModelType, ModelFramework)
+
+
+def test_output_scaling_validated_at_script_generation():
+    from workbench.core.model_types import ModelFramework, ModelType
+    from workbench.model_scripts.script_generation import _check_target_transform_support
+
+    valid = {
+        "model_framework": ModelFramework.XGBOOST,
+        "model_type": ModelType.REGRESSOR,
+        "target_column": "cmax_ng_per_ml",
+        "hyperparameters": {"output_scaling": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.8}},
+    }
+    _check_target_transform_support(valid, ModelType, ModelFramework)
+
+    bad_ref = {
+        **valid,
+        "hyperparameters": {"output_scaling": {"column": "dose_mg_per_kg", "reference": 0.0}},
+    }
+    with pytest.raises(ValueError, match="finite and > 0"):
+        _check_target_transform_support(bad_ref, ModelType, ModelFramework)
+
+    classifier = {**valid, "model_type": ModelType.CLASSIFIER}
+    with pytest.raises(ValueError, match="regression targets only"):
+        _check_target_transform_support(classifier, ModelType, ModelFramework)

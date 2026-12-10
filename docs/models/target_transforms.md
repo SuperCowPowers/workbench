@@ -29,7 +29,7 @@ what each one refuses. `log10` needs `y + offset > 0`, `logit` needs `0 < y < ce
 
 ## Setting one
 
-Two hyperparameters on an otherwise normal `to_model()` call:
+Set on an otherwise normal `to_model()` call:
 
 ```python
 from workbench.api import FeatureSet, ModelType, ModelFramework
@@ -55,7 +55,8 @@ end.inference(eval_df)   # percent unbound, not log space
 | hyperparameter | default | what it does |
 |---|---|---|
 | `target_transform` | `None` (identity) | the map applied to the target during training and inverted at inference |
-| `prediction_bounds` | `None` | `[low, high]` clip on the predictions, applied after the inverse |
+| `prediction_bounds` | `None` | `[low, high]` clip on the predictions, applied after the inverse (and any `output_scaling`) |
+| `output_scaling` | `None` | inference-time power-law scaling `(df[column] / reference) ** exponent` for condition-normalized targets |
 
 The model stores what it was fitted with, and inference reads that back — so the inverse is
 always exactly the forward that trained it, never a separately-passed value that can drift.
@@ -317,16 +318,76 @@ would shrink it exactly where predictions pile up at a bound, and UQ calibrates
 `expected_residual` and `confidence` off that spread. The quantiles never reach past a bound. A target that keeps hitting its bound
 wants a `logit`, whose inverse is bounded by construction, rather than a clip.
 
+## Output scaling
+
+When a model trains on a **condition-normalized** target — for example, mouse PK Cmax or AUC
+normalized to a reference dose of 5 mg/kg — the consumer should not have to know the model's
+internal normalization or apply a post-hoc scale factor. `output_scaling` keeps that logic
+inside the endpoint:
+
+```python
+model = fs.to_model(
+    name="cmax-mouse-xgb",
+    model_type=ModelType.UQ_REGRESSOR,
+    model_framework=ModelFramework.XGBOOST,
+    target_column="cmax_ng_per_ml",
+    feature_list=features,
+    hyperparameters={
+        "target_transform": "log10",
+        "output_scaling": {
+            "column": "dose_mg_per_kg",   # optional input column (case-insensitive)
+            "reference": 5.0,             # condition the model was trained at
+            "exponent": 0.80,             # optional, defaults to 1.0 (linear)
+        },
+        "prediction_bounds": [0.0, None],
+    },
+)
+
+end = model.to_endpoint()
+end.inference(smiles_df)                  # no dose column -> returns 5 mg/kg predictions
+end.inference(smiles_and_dose_df)         # dose_mg_per_kg=30 -> scaled by (30 / 5) ** 0.80
+```
+
+At inference time, each row is multiplied by `(df[column] / reference) ** exponent`:
+
+- **Optional input**: if `column` is absent from the inference DataFrame, or `NaN` for a row,
+  that row defaults to `reference` (scale factor `1.0`). Existing callers that pass only
+  `smiles` keep working unchanged.
+- **No hardcoded column name**: `column` is part of the hyperparameter, so models in different
+  units (`dose_mg_per_kg`, `dose_ug`, `conc_uM`) declare whichever input column they expect.
+  Column matching is exact-first, then case-insensitive; non-positive or non-finite values
+  raise `ValueError`.
+- **Pipeline order**: `inverse()` → `output_scaling` (inference only) → `prediction_bounds`.
+  Clipping runs last so physical bounds (`[0, None]`, `[0, 100]`) hold at every requested
+  condition.
+- **Training & evaluation**: OOF and held-out validation frames do **not** apply
+  `output_scaling`, so training metrics stay on the reference-normalized target even if the
+  FeatureSet carries the condition column.
+- **UQ & panels**: scaling applies to `prediction`, all `q_*` quantiles, and
+  `neighbor_target_mean`, preserving quantile ordering because the scale factor is strictly
+  positive; model-space spreads (`prediction_std`, `expected_residual`) stay untouched. In a
+  `MetaEndpoint` panel, extra input columns pass through to every child automatically, so
+  passing `dose_mg_per_kg` to a PK panel scales `cmax` and `auc` while leaving `tmax` and
+  `half_life` untouched.
+- **Target naming convention**: name targets that use `output_scaling` for the *reported*
+  quantity (`cmax_ng_per_ml`, `auc_ng_h_per_ml`) rather than baking the reference condition
+  into the column name (avoid `_at_5mpk`), since the endpoint returns predictions at whatever
+  condition the caller supplies.
+
 ## Multi-target models
 
 A single spec applies to every target. Since a multi-target model usually carries targets in
 different units, a `{target_column: spec}` mapping sets them one at a time, and targets it
-omits get identity:
+omits get identity (or no bounds / no scaling):
 
 ```python
 hyperparameters={
-    "target_transform": {"ksol": "log10", "mppb": {"name": "log10", "offset": 0.1}},
-    "prediction_bounds": {"mppb": [0.0, 100.0]},
+    "target_transform": {"cmax": "log10", "auc": "log10", "tmax": "log10"},
+    "output_scaling": {
+        "cmax": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.80},
+        "auc": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 1.0},
+    },
+    "prediction_bounds": {"cmax": [0.0, None], "auc": [0.0, None]},
 }
 ```
 

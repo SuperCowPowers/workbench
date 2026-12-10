@@ -94,6 +94,9 @@ DEFAULT_HYPERPARAMETERS = {
     # Clip the reported prediction and quantiles into a physically valid range, e.g.
     # [0.0, 100.0] for a percentage. Either side may be null.
     "prediction_bounds": None,
+    # Optional inference-time power-law scaling for condition-normalized targets, e.g.
+    # {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.80}.
+    "output_scaling": None,
 }
 
 # Template parameters (filled in by Workbench)
@@ -239,7 +242,7 @@ def predict_fn(df: pd.DataFrame, model_dict: dict) -> pd.DataFrame:
                 )
 
         # Prediction and quantiles back to the original scale, clipped to the bounds
-        model_dict["target_adapter"].report(df)
+        model_dict["target_adapter"].report(df, apply_scaling=True)
 
     print(f"Inference complete: {len(df)} predictions, {len(ensemble_models)} ensemble members")
     return df

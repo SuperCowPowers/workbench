@@ -16,7 +16,11 @@ import logging
 import tempfile
 from pathlib import Path
 
-from workbench.utils.target_transform import check_target_domain
+from workbench.utils.target_transform import (
+    check_target_domain,
+    resolve_output_scaling,
+    resolve_output_scalings,
+)
 
 # Setup the logger
 log = logging.getLogger("workbench")
@@ -77,7 +81,7 @@ def fill_template(template_path: str, params: dict, output_script: str, output_d
 # Hyperparameters only the templates listed below act on. Every caller of
 # generate_model_script reaches it with a built-in template, so a custom script — which owns
 # its own hyperparameters — never passes through here.
-TARGET_TRANSFORM_KEYS = ("target_transform", "prediction_bounds")
+TARGET_TRANSFORM_KEYS = ("target_transform", "prediction_bounds", "output_scaling")
 TARGET_TRANSFORM_FRAMEWORKS = ("XGBOOST", "CHEMPROP", "PYTORCH", "TABICL", "ATOMJEPA")
 
 
@@ -113,6 +117,14 @@ def _check_target_transform_support(template_params: dict, model_type_enum, mode
         raise ValueError(f"{', '.join(requested)} applies to regression targets only")
     if template_params.get("model_class"):
         raise ValueError(f"a scikit-learn model_class does not support {', '.join(requested)}")
+
+    # Validate output_scaling upfront so a malformed spec fails before training starts
+    if hyperparameters.get("output_scaling") is not None:
+        raw_targets = template_params.get("target_column")
+        if isinstance(raw_targets, (list, tuple)):
+            resolve_output_scalings(hyperparameters["output_scaling"], raw_targets)
+        else:
+            resolve_output_scaling(hyperparameters["output_scaling"])
 
     # The target's own range decides every transform's domain, so a spec that cannot work on
     # this data fails here rather than inside a training job

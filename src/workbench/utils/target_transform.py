@@ -366,6 +366,111 @@ def check_target_domain(spec: TransformSpec, targets: Sequence[str], ranges: dic
             raise ValueError(f"{where}: {exc}") from exc
 
 
+class OutputScaling:
+    """Power-law output scaling: ``y * (df[column] / reference) ** exponent``.
+
+    Used when a model trains on a condition-normalized target (e.g., Cmax or AUC
+    normalized to a reference dose of 5 mg/kg) and serves predictions at a caller-supplied
+    condition at inference time. When ``column`` is absent from the inference frame, or a
+    row's value is missing (NaN), that row defaults to ``reference`` (scale factor 1.0),
+    so callers that omit the column receive reference-condition predictions seamlessly.
+    """
+
+    def __init__(self, column: str, reference: float, exponent: float = 1.0):
+        if not isinstance(column, str) or not column.strip():
+            raise ValueError(f"output_scaling 'column' must be a non-empty string, got {column!r}")
+        self.column = column
+        self.reference = float(reference)
+        if not np.isfinite(self.reference) or self.reference <= 0.0:
+            raise ValueError(f"output_scaling 'reference' must be finite and > 0, got {reference!r}")
+        self.exponent = float(exponent)
+        if not np.isfinite(self.exponent):
+            raise ValueError(f"output_scaling 'exponent' must be finite, got {exponent!r}")
+
+    def factors(self, df) -> np.ndarray:
+        """Compute per-row scale factors ``(value / reference) ** exponent`` from ``df``.
+
+        Matches ``self.column`` exact-first, then case-insensitively. Missing column or
+        NaN entries default to ``self.reference`` (factor 1.0). Raises ``ValueError`` on
+        non-positive or non-finite non-null values.
+        """
+        n = len(df)
+        if n == 0:
+            return np.empty(0, dtype=float)
+
+        col_name = None
+        if self.column in df.columns:
+            col_name = self.column
+        else:
+            target_lower = self.column.lower()
+            for col in df.columns:
+                if isinstance(col, str) and col.lower() == target_lower:
+                    col_name = col
+                    break
+
+        if col_name is None:
+            return np.ones(n, dtype=float)
+
+        try:
+            values = df[col_name].to_numpy(dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"output_scaling column '{col_name}' must contain numeric values") from exc
+
+        missing = np.isnan(values)
+        present = ~missing
+        if present.any():
+            present_vals = values[present]
+            if not np.isfinite(present_vals).all() or (present_vals <= 0.0).any():
+                raise ValueError(
+                    f"output_scaling column '{col_name}' requires finite values > 0 "
+                    f"(got min={float(np.min(present_vals)):g}, max={float(np.max(present_vals)):g})"
+                )
+
+        filled = np.where(missing, self.reference, values)
+        return np.power(filled / self.reference, self.exponent)
+
+    def __repr__(self) -> str:
+        return f"OutputScaling(column={self.column!r}, reference={self.reference:g}, exponent={self.exponent:g})"
+
+
+def resolve_output_scaling(spec) -> Optional[OutputScaling]:
+    """Build an :class:`OutputScaling` from a hyperparameter value.
+
+    Accepts ``None``, an existing :class:`OutputScaling`, or a dict with ``column``,
+    ``reference``, and optional ``exponent`` (default ``1.0``).
+    """
+    if spec is None:
+        return None
+    if isinstance(spec, OutputScaling):
+        return spec
+    if not isinstance(spec, dict) or "column" not in spec or "reference" not in spec:
+        raise ValueError(
+            f"output_scaling must be None or a dict with 'column' and 'reference' keys, got {spec!r}"
+        )
+    try:
+        return OutputScaling(**spec)
+    except TypeError as exc:
+        raise ValueError(f"Bad arguments for output_scaling: {exc}") from exc
+
+
+def resolve_output_scalings(spec, targets: Sequence[str]) -> dict:
+    """Resolve output scaling for each target of a multi-target model.
+
+    A dict whose every key is a target column is a ``{target_column: spec}`` mapping, and
+    targets it omits are unscaled. Otherwise a single spec dict applies to every target.
+    """
+    if spec is None:
+        return {target: None for target in targets}
+    if _is_per_target_mapping(spec, targets):
+        return {target: resolve_output_scaling(spec.get(target)) for target in targets}
+    if isinstance(spec, dict) and spec and "column" not in spec:
+        unknown = [column for column in spec if column not in targets]
+        raise ValueError(f"output_scaling names columns that are not targets: {unknown}. Targets: {list(targets)}")
+
+    shared = resolve_output_scaling(spec)
+    return {target: shared for target in targets}
+
+
 # UQ output columns that sit on the target scale, alongside the ``q_*`` quantiles
 _LOCATION_COLUMNS = ("neighbor_target_mean",)
 
@@ -380,23 +485,38 @@ class TargetAdapter:
     frame it hands back. Everything between those two points is in the model's space.
     """
 
-    def __init__(self, transform: Optional[Transform] = None, bounds: Optional[Sequence[Optional[float]]] = None):
+    def __init__(
+        self,
+        transform: Optional[Transform] = None,
+        bounds: Optional[Sequence[Optional[float]]] = None,
+        scaling: Optional[OutputScaling] = None,
+    ):
         """
         Args:
             transform: The target's transform; omit for an untransformed target.
             bounds: ``(low, high)`` on the reported scale, either side optional.
+            scaling: Optional :class:`OutputScaling` applied at inference time before clipping.
         """
         self.transform = transform or Identity()
         self.bounds = _validated_bounds(bounds)
+        self.scaling = resolve_output_scaling(scaling)
 
     def forward(self, y: np.ndarray) -> np.ndarray:
         """Map target values into the model's space."""
         return self.transform.forward(y)
 
-    def report(self, df, prediction: str = "prediction", prefix: str = "", truth: Optional[str] = None) -> None:
+    def report(
+        self,
+        df,
+        prediction: str = "prediction",
+        prefix: str = "",
+        truth: Optional[str] = None,
+        apply_scaling: bool = False,
+    ) -> None:
         """Move a frame's target-scale columns from the model's space to the reported scale, in place.
 
-        The prediction and the quantiles are inverted and clipped to the bounds. A quantile
+        The prediction and the quantiles are inverted, optionally scaled when
+        ``apply_scaling=True`` (inference time), and clipped to the bounds. A quantile
         predicts the target and the target obeys the bound, so clipping one cannot change
         interval coverage. Spread columns have no inverse and are left in the model's space.
 
@@ -406,16 +526,29 @@ class TargetAdapter:
             prefix: Prefix of this target's UQ columns (``"{target}_"`` in a multi-target frame).
             truth: The target column, when the frame carries it in the model's space. Omit
                 for rows whose truth was never forwarded (held-out and inference rows).
+            apply_scaling: When True, apply ``self.scaling`` (if configured) after the
+                inverse transform and before ``prediction_bounds`` clipping. Set True at
+                inference time; keep False for training OOF and held-out evaluation against
+                reference-normalized targets.
         """
         bounded = {prediction, *(f"{prefix}{name}" for name in QUANTILE_COLUMNS)}
         unbounded = {truth, *(f"{prefix}{name}" for name in _LOCATION_COLUMNS)}
+        scale = self.scaling.factors(df) if (apply_scaling and self.scaling is not None) else None
         for column in df.columns:
             if column in bounded:
-                df[column] = clip_to_bounds(self.transform.inverse(df[column].to_numpy(dtype=float)), self.bounds)
+                values = self.transform.inverse(df[column].to_numpy(dtype=float))
+                if scale is not None:
+                    values = values * scale
+                df[column] = clip_to_bounds(values, self.bounds)
             elif column in unbounded:
-                df[column] = self.transform.inverse(df[column].to_numpy(dtype=float))
+                values = self.transform.inverse(df[column].to_numpy(dtype=float))
+                if scale is not None and column != truth:
+                    values = values * scale
+                df[column] = values
 
     def __repr__(self) -> str:
+        if self.scaling is not None:
+            return f"TargetAdapter({self.transform!r}, bounds={self.bounds}, scaling={self.scaling!r})"
         return f"TargetAdapter({self.transform!r}, bounds={self.bounds})"
 
 
@@ -423,7 +556,9 @@ def resolve_target_adapter(hyperparameters: Optional[dict]) -> TargetAdapter:
     """The adapter for a single-target model, from its hyperparameters."""
     hyperparameters = hyperparameters or {}
     return TargetAdapter(
-        resolve_target_transform(hyperparameters.get("target_transform")), hyperparameters.get("prediction_bounds")
+        resolve_target_transform(hyperparameters.get("target_transform")),
+        hyperparameters.get("prediction_bounds"),
+        resolve_output_scaling(hyperparameters.get("output_scaling")),
     )
 
 
@@ -432,7 +567,8 @@ def resolve_target_adapters(hyperparameters: Optional[dict], targets: Sequence[s
     hyperparameters = hyperparameters or {}
     transforms = resolve_target_transforms(hyperparameters.get("target_transform"), targets)
     bounds = resolve_prediction_bounds(hyperparameters.get("prediction_bounds"), targets)
-    return {target: TargetAdapter(transforms[target], bounds[target]) for target in targets}
+    scalings = resolve_output_scalings(hyperparameters.get("output_scaling"), targets)
+    return {target: TargetAdapter(transforms[target], bounds[target], scalings[target]) for target in targets}
 
 
 def load_target_adapter(model_dir: str, targets: Optional[Sequence[str]] = None):

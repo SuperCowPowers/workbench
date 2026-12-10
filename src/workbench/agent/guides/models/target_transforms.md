@@ -1,6 +1,6 @@
 # Target Transforms
 
-> training on a transformed target: log10, logit, arcsinh, prediction_bounds
+> training on a transformed target: log10, logit, arcsinh, prediction_bounds, output_scaling
 
 A skewed regression target often trains better in transformed space. The
 transform lives on the **model**, as a hyperparameter: training applies it to
@@ -73,6 +73,39 @@ before any training job starts. The error names the fix.
 - `prediction_std` and `expected_residual` are spreads in transformed units
   (under `log10`, 0.3 is about a factor of two) and are not clipped by
   `prediction_bounds`.
+
+## Output scaling
+
+When a model trains on a condition-normalized target (e.g., PK Cmax or AUC
+normalized to a reference dose of 5 mg/kg), `output_scaling` applies
+`(df[column] / reference) ** exponent` at inference time so consumers do not
+need to know the model's internal normalization:
+
+```python
+hyperparameters={
+    "target_transform": "log10",
+    "output_scaling": {
+        "column": "dose_mg_per_kg",   # optional input column (case-insensitive)
+        "reference": 5.0,             # condition the model was trained at
+        "exponent": 0.80,             # optional, defaults to 1.0 (linear)
+    },
+    "prediction_bounds": [0.0, None], # applied after scaling
+}
+```
+
+- **Optional input**: if `column` is absent from the inference DataFrame (or
+  `NaN` for a row), that row defaults to `reference` (scale factor `1.0`).
+- **Pipeline order**: `inverse()` → `output_scaling` (inference only) →
+  `prediction_bounds`. Training OOF and held-out evaluation do not apply
+  scaling, keeping metrics on the reference-normalized target.
+- **UQ & panels**: scales `prediction`, all `q_*` quantiles, and
+  `neighbor_target_mean`, leaving model-space spreads (`prediction_std`,
+  `expected_residual`) untouched. Works per-target in multi-target models and
+  flows automatically through `MetaEndpoint` panels.
+- **Target naming convention**: name targets using `output_scaling` for the
+  *reported* quantity (e.g., `cmax_ng_per_ml`, `auc_ng_h_per_ml`) rather than
+  baking the reference condition into the column name (avoid `_at_5mpk`), since
+  the endpoint returns predictions at whatever condition the caller requests.
 
 ## Limits
 

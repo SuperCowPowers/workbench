@@ -245,3 +245,31 @@ def test_apply_per_target_uq_without_bounds_leaves_quantiles_alone():
     uq_outs = {"ksol": pd.DataFrame({"q_95": [150.0]})}
     apply_per_target_uq(df, uq_outs, "ksol")
     assert df["ksol_q_95"][0] == 150.0
+
+
+def test_report_targets_applies_per_target_output_scaling():
+    pk_targets = ["cmax", "auc", "tmax"]
+    hyperparameters = {
+        "target_transform": "log10",
+        "output_scaling": {
+            "cmax": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.8},
+            "auc": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 1.0},
+        },
+    }
+    adapters = resolve_target_adapters(hyperparameters, pk_targets)
+    frame = per_target_predictions(pk_targets, np.array([[2.0, 3.0, 0.0]]))
+    alias_primary_target(frame, "cmax")
+    frame["dose_mg_per_kg"] = [30.0]
+
+    # Default apply_scaling=False leaves values at reference dose
+    eval_frame = frame.copy()
+    report_targets(eval_frame, adapters, primary="cmax")
+    assert eval_frame["cmax_pred"][0] == pytest.approx(100.0)
+    assert eval_frame["auc_pred"][0] == pytest.approx(1000.0)
+
+    # Inference apply_scaling=True scales cmax (exp 0.8) and auc (exp 1.0), leaves tmax alone
+    report_targets(frame, adapters, primary="cmax", apply_scaling=True)
+    assert frame["cmax_pred"][0] == pytest.approx(100.0 * (30.0 / 5.0) ** 0.8)
+    assert frame["prediction"][0] == pytest.approx(100.0 * (30.0 / 5.0) ** 0.8)
+    assert frame["auc_pred"][0] == pytest.approx(1000.0 * (30.0 / 5.0) ** 1.0)
+    assert frame["tmax_pred"][0] == pytest.approx(1.0)

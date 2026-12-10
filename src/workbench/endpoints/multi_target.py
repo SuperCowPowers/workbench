@@ -92,7 +92,9 @@ def apply_per_target_uq(
                 df[col] = df[prefixed]
 
 
-def report_targets(df: pd.DataFrame, adapters: dict, primary: str, truth: bool = False) -> None:
+def report_targets(
+    df: pd.DataFrame, adapters: dict, primary: str, truth: bool = False, apply_scaling: bool = False
+) -> None:
     """Move every target's prediction and quantiles to the reported scale, in place.
 
     Each target's ``{target}_pred`` and ``{target}_q_*`` columns go through that target's
@@ -104,10 +106,18 @@ def report_targets(df: pd.DataFrame, adapters: dict, primary: str, truth: bool =
         primary: The target the unprefixed ``prediction`` and ``q_*`` columns belong to.
         truth: True when the frame's target columns are in the model's space too (training
             rows). Held-out and inference rows carry original-scale targets.
+        apply_scaling: When True (inference time), apply any configured ``output_scaling``
+            on each target's adapter before ``prediction_bounds`` clipping.
     """
     for target, adapter in adapters.items():
-        adapter.report(df, prediction=f"{target}_pred", prefix=f"{target}_", truth=target if truth else None)
-    adapters[primary].report(df)
+        adapter.report(
+            df,
+            prediction=f"{target}_pred",
+            prefix=f"{target}_",
+            truth=target if truth else None,
+            apply_scaling=apply_scaling,
+        )
+    adapters[primary].report(df, apply_scaling=apply_scaling)
 
 
 def multi_target_output_columns(df: pd.DataFrame, id_column: str, target_columns: Sequence[str]) -> list:

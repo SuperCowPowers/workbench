@@ -12,11 +12,14 @@ from workbench.utils.target_transform import (
     Identity,
     Log10,
     Logit,
+    OutputScaling,
     TargetAdapter,
     check_target_domain,
     clip_to_bounds,
     forward_predictions,
     load_target_adapter,
+    resolve_output_scaling,
+    resolve_output_scalings,
     resolve_prediction_bounds,
     resolve_target_transform,
     resolve_target_transforms,
@@ -626,3 +629,137 @@ def test_report_leaves_input_columns_that_look_like_quantiles_alone():
     TargetAdapter(Log10()).report(df)
     assert df["prediction"][0] == pytest.approx(100.0) and df["q_95"][0] == pytest.approx(1000.0)
     assert df["q_feature"][0] == 3.0 and df["q_note"][0] == "text"
+
+
+# ---------------------------------------------------------------------------
+# OutputScaling
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_output_scaling_valid_and_defaults():
+    assert resolve_output_scaling(None) is None
+    sc = resolve_output_scaling({"column": "dose_mg_per_kg", "reference": 5.0})
+    assert isinstance(sc, OutputScaling)
+    assert sc.column == "dose_mg_per_kg" and sc.reference == 5.0 and sc.exponent == 1.0
+    assert resolve_output_scaling(sc) is sc
+
+    sc2 = resolve_output_scaling({"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.8})
+    assert sc2.exponent == 0.8
+    assert "dose_mg_per_kg" in repr(sc2)
+
+
+def test_resolve_output_scaling_validation():
+    with pytest.raises(ValueError, match="'column' and 'reference'"):
+        resolve_output_scaling({"column": "dose_mg_per_kg"})
+    with pytest.raises(ValueError, match="non-empty string"):
+        resolve_output_scaling({"column": "  ", "reference": 5.0})
+    with pytest.raises(ValueError, match="finite and > 0"):
+        resolve_output_scaling({"column": "dose_mg_per_kg", "reference": 0.0})
+    with pytest.raises(ValueError, match="finite and > 0"):
+        resolve_output_scaling({"column": "dose_mg_per_kg", "reference": -5.0})
+    with pytest.raises(ValueError, match="finite"):
+        resolve_output_scaling({"column": "dose_mg_per_kg", "reference": 5.0, "exponent": float("inf")})
+    with pytest.raises(ValueError, match="Bad arguments"):
+        resolve_output_scaling({"column": "dose_mg_per_kg", "reference": 5.0, "bogus": 1})
+
+
+def test_resolve_output_scalings_shared_and_per_target():
+    pk_targets = ["cmax", "auc", "tmax"]
+    assert resolve_output_scalings(None, pk_targets) == {t: None for t in pk_targets}
+
+    shared = resolve_output_scalings({"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 1.0}, pk_targets)
+    assert all(isinstance(s, OutputScaling) and s.reference == 5.0 for s in shared.values())
+
+    per_target = resolve_output_scalings(
+        {
+            "cmax": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.8},
+            "auc": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 1.0},
+        },
+        pk_targets,
+    )
+    assert per_target["cmax"].exponent == 0.8
+    assert per_target["auc"].exponent == 1.0
+    assert per_target["tmax"] is None
+
+    with pytest.raises(ValueError, match="not targets"):
+        resolve_output_scalings({"unknown_target": {"column": "dose", "reference": 5.0}}, pk_targets)
+
+
+def test_output_scaling_factors_missing_case_insensitive_and_nan():
+    sc = OutputScaling(column="dose_mg_per_kg", reference=5.0, exponent=0.8)
+
+    # Column absent -> default to reference (factor 1.0)
+    df_no_dose = pd.DataFrame({"smiles": ["CCO", "CCC"]})
+    np.testing.assert_allclose(sc.factors(df_no_dose), [1.0, 1.0])
+
+    # Case-insensitive match + NaN row defaults to reference
+    df_mixed = pd.DataFrame({"Dose_Mg_Per_Kg": [5.0, 30.0, np.nan, 10.0]})
+    expected = [1.0, (30.0 / 5.0) ** 0.8, 1.0, (10.0 / 5.0) ** 0.8]
+    np.testing.assert_allclose(sc.factors(df_mixed), expected)
+
+    # Empty DataFrame
+    assert len(sc.factors(pd.DataFrame({"dose_mg_per_kg": []}))) == 0
+
+
+def test_output_scaling_factors_rejects_invalid_values():
+    sc = OutputScaling(column="dose_mg_per_kg", reference=5.0, exponent=0.8)
+    with pytest.raises(ValueError, match="finite values > 0"):
+        sc.factors(pd.DataFrame({"dose_mg_per_kg": [5.0, 0.0]}))
+    with pytest.raises(ValueError, match="finite values > 0"):
+        sc.factors(pd.DataFrame({"dose_mg_per_kg": [-10.0]}))
+    with pytest.raises(ValueError, match="numeric values"):
+        sc.factors(pd.DataFrame({"dose_mg_per_kg": ["high"]}))
+
+
+def test_target_adapter_report_output_scaling_inference_vs_training():
+    scaling = OutputScaling(column="dose_mg_per_kg", reference=5.0, exponent=0.8)
+    adapter = TargetAdapter(Log10(), bounds=(0.0, 500.0), scaling=scaling)
+
+    base = pd.DataFrame(
+        {
+            "dose_mg_per_kg": [5.0, 30.0, np.nan],
+            "cmax": [2.0, 2.0, 2.0],
+            "prediction": [2.0, 2.0, 2.0],
+            "prediction_std": [0.3, 0.3, 0.3],
+            "q_10": [1.5, 1.5, 1.5],
+            "q_90": [2.5, 2.5, 2.5],
+            "neighbor_target_mean": [2.0, 2.0, 2.0],
+            "expected_residual": [0.2, 0.2, 0.2],
+        }
+    )
+
+    # Training / OOF / holdout default: apply_scaling=False ignores dose_mg_per_kg
+    oof = base.copy()
+    adapter.report(oof, truth="cmax")
+    np.testing.assert_allclose(oof["prediction"], [100.0, 100.0, 100.0])
+    np.testing.assert_allclose(oof["cmax"], [100.0, 100.0, 100.0])
+
+    # Inference: apply_scaling=True scales prediction, quantiles, neighbor_target_mean,
+    # clips to bounds AFTER scaling, and leaves spreads untouched
+    inf = base.copy()
+    adapter.report(inf, apply_scaling=True)
+    f30 = (30.0 / 5.0) ** 0.8
+    np.testing.assert_allclose(inf["prediction"], [100.0, 100.0 * f30, 100.0])
+    np.testing.assert_allclose(inf["q_10"], [10**1.5, (10**1.5) * f30, 10**1.5])
+    # q_90 at 30 mg/kg is 10**2.5 * f30 ≈ 1326 > 500 -> clipped to 500 AFTER scaling
+    np.testing.assert_allclose(inf["q_90"], [10**2.5, 500.0, 10**2.5])
+    np.testing.assert_allclose(inf["neighbor_target_mean"], [100.0, 100.0 * f30, 100.0])
+    np.testing.assert_allclose(inf["prediction_std"], [0.3, 0.3, 0.3])
+    np.testing.assert_allclose(inf["expected_residual"], [0.2, 0.2, 0.2])
+
+
+def test_load_target_adapter_round_trips_output_scaling(tmp_path):
+    model_dir = _write_hyperparameters(
+        tmp_path,
+        {
+            "target_transform": "log10",
+            "prediction_bounds": [0.0, None],
+            "output_scaling": {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.8},
+        },
+    )
+    adapter = load_target_adapter(model_dir)
+    assert isinstance(adapter.scaling, OutputScaling)
+    assert adapter.scaling.column == "dose_mg_per_kg"
+    assert adapter.scaling.reference == 5.0
+    assert adapter.scaling.exponent == 0.8
+    assert "scaling=" in repr(adapter)

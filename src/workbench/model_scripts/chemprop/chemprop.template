@@ -150,6 +150,9 @@ DEFAULT_HYPERPARAMETERS = {
     # [0.0, 100.0] for a percentage. One (low, high) covers every target, or key it per
     # target. Either side may be null.
     "prediction_bounds": None,
+    # Optional inference-time power-law scaling for condition-normalized targets, e.g.
+    # {"column": "dose_mg_per_kg", "reference": 5.0, "exponent": 0.80}, or keyed per target.
+    "output_scaling": None,
 }
 
 # Template parameters (filled in by Workbench)
@@ -342,7 +345,7 @@ def predict_fn(df: pd.DataFrame, model_dict: dict) -> pd.DataFrame:
                 )
 
         # Predictions and quantiles back to the original scale, clipped to the bounds
-        report_targets(df, model_dict["target_adapters"], target_columns[0])
+        report_targets(df, model_dict["target_adapters"], target_columns[0], apply_scaling=True)
 
     return df
 
