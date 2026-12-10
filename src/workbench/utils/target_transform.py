@@ -444,9 +444,7 @@ def resolve_output_scaling(spec) -> Optional[OutputScaling]:
     if isinstance(spec, OutputScaling):
         return spec
     if not isinstance(spec, dict) or "column" not in spec or "reference" not in spec:
-        raise ValueError(
-            f"output_scaling must be None or a dict with 'column' and 'reference' keys, got {spec!r}"
-        )
+        raise ValueError(f"output_scaling must be None or a dict with 'column' and 'reference' keys, got {spec!r}")
     try:
         return OutputScaling(**spec)
     except TypeError as exc:
