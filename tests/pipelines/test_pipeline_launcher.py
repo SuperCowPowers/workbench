@@ -280,16 +280,6 @@ class TestSortPipelines:
         plan = sort_pipelines([a], {"p": [node(a)]}, mode="dt")
         assert run_keys(plan) == [(a, "dt")]
 
-    def test_override_mode_dedup(self, tmp_path):
-        """Override modes run each unique script once, ignoring node modes and edges."""
-        xgb = tmp_path / "xgb.py"
-        b = tmp_path / "b.py"
-        dags = {"p": [node(xgb, "dt", outputs=["fs:x"]), node(xgb, "ts", inputs=["fs:x"]), node(b, "dt")]}
-
-        plan = sort_pipelines([xgb, b], dags, mode="promote")
-        assert run_keys(plan) == [(xgb, "promote"), (b, "promote")]
-        assert (run_by(plan, xgb, "promote").outputs, run_by(plan, xgb, "promote").inputs) == ([], [])
-
     def test_filtered_selection_excludes_unselected(self, tmp_path):
         """Only scripts in the selected set appear."""
         fs = tmp_path / "fs.py"

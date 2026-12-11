@@ -8,7 +8,6 @@ Usage:
     ml_pipeline_launcher --dt caco2              # Launch pipelines matching 'caco2' in DT mode
     ml_pipeline_launcher --dt caco2 ppb          # Launch pipelines matching 'caco2' or 'ppb'
     ml_pipeline_launcher --ts --all              # Temporal split ALL pipelines
-    ml_pipeline_launcher --promote --all         # Promote ALL pipelines
     ml_pipeline_launcher caco2                   # Launch all pipelines matching 'caco2' (JSON default modes)
     ml_pipeline_launcher my_script.py            # Launch exact script (modeless, via SQS)
     ml_pipeline_launcher --dt --dry-run          # Show what would be launched without launching
@@ -43,11 +42,8 @@ from workbench.lambda_layer.pipeline_manager import (
 log = logging.getLogger("workbench")
 
 VERSION_RE = re.compile(r"^(.+?)_v?(\d+)$")
-FRAMEWORK_RE = re.compile(r"-(xgb|pytorch|chemprop|chemeleon)$")
 
 FILTER_MODES = {"dt", "ts"}
-OVERRIDE_MODES = {"promote"}
-ALL_MODES = FILTER_MODES | OVERRIDE_MODES
 
 MODE_COLORS = {"dt": "lightgreen", "ts": "darkyellow"}
 
@@ -133,29 +129,11 @@ def build_pipeline_meta(job: Job, serverless: bool) -> str:
 
     Declared dt/ts model jobs and promote-arbiter nodes (an ``endpoint:`` output)
     use the shared core (:meth:`Job.pipeline_meta` -- model/endpoint names from the
-    declared output, plus ``challengers`` for an arbiter). The launcher adds two
-    cases the core can't express: legacy ``promote`` mode derives a date-stamped
-    name from the filename (framework suffix stripped for the endpoint), and a
-    standalone/undeclared dt/ts run falls back to a filename-derived name.
+    declared output, plus ``challengers`` for an arbiter). A standalone/undeclared
+    dt/ts run falls back to a filename-derived name.
     """
-    from datetime import datetime
-
     mode = job.mode
     declared = any(ref_type(o) in ("model", "endpoint") for o in job.outputs)
-
-    def _filename_parts():
-        basename, version = parse_script_name(Path(job.script))
-        return basename.replace("_", "-"), (f"-{version}" if version else "")
-
-    # Legacy promote mode: date-stamped name from the filename (framework suffix
-    # stripped for the endpoint). Checked first -- it overrides any declared name.
-    if mode == "promote":
-        basename_hyphen, v = _filename_parts()
-        endpoint_base = FRAMEWORK_RE.sub("", basename_hyphen)  # e.g., "ppb-human-free-reg"
-        name = f"{basename_hyphen}{v}-{datetime.now().strftime('%y%m%d')}"
-        return json.dumps(
-            {"serverless": serverless, "mode": mode, "model_name": name, "endpoint_name": f"{endpoint_base}{v}"}
-        )
 
     # Any declared node (model:/endpoint: output) -> the shared core is the source of
     # truth (model/endpoint names, plus challengers for a promote-arbiter node).
@@ -164,10 +142,12 @@ def build_pipeline_meta(job: Job, serverless: bool) -> str:
 
     # No declared output -> derive the names from the filename, mode-suffixed for a
     # dt/ts run. A modeless producer (e.g. a FeatureSet script) never reads them.
-    if mode and mode not in ("dt", "ts"):
-        print(f"NOTE: unrecognized mode {mode!r} (expected dt/ts/promote).", file=sys.stderr)
-    basename_hyphen, v = _filename_parts()
-    name = f"{basename_hyphen}{v}-{mode}" if mode in ("dt", "ts") else f"{basename_hyphen}{v}"
+    if mode and mode not in FILTER_MODES:
+        print(f"NOTE: unrecognized mode {mode!r} (expected dt/ts).", file=sys.stderr)
+    basename, version = parse_script_name(Path(job.script))
+    basename_hyphen = basename.replace("_", "-")
+    v = f"-{version}" if version else ""
+    name = f"{basename_hyphen}{v}-{mode}" if mode in FILTER_MODES else f"{basename_hyphen}{v}"
     return json.dumps({"serverless": serverless, "mode": mode, "model_name": name, "endpoint_name": name})
 
 
@@ -227,27 +207,20 @@ def sort_pipelines(
     artifact dependencies. Standalone scripts (not in any DAG) are appended as
     independent runs.
 
-    Mode behavior depends on the mode type:
+    Mode behavior:
         - Filter modes (dt, ts): Only run nodes whose mode matches (modeless
           nodes always run). Respects DAG ordering.
-        - Override modes (promote): Run every unique script once
-          with the override mode, ignoring node modes. No DAG ordering.
         - None: Run all nodes (every mode), respecting DAG ordering.
 
     Args:
         pipelines (list[Path]): Pipelines to sort
         all_dags (dict): DAG definitions from pipelines.json files
             {pipeline_name: [Job]}
-        mode (str | None): Execution mode from CLI flags (e.g., "dt", "promote")
+        mode (str | None): Execution mode filter from CLI flags (e.g., "dt", "ts")
 
     Returns:
         RunPlan: Execution plan with runs, group IDs, display lines, and dependencies
     """
-    # Override modes (promote) take a completely different path:
-    # deduplicate scripts and run each once, no DAG ordering needed.
-    if mode and mode in OVERRIDE_MODES:
-        return _build_override_plan(pipelines, all_dags, mode)
-
     return _build_dag_plan(
         pipelines,
         all_dags,
@@ -258,45 +231,6 @@ def sort_pipelines(
         session=session,
         force_keys=force_keys,
     )
-
-
-def _build_override_plan(
-    pipelines: list[Path],
-    all_dags: dict[str, list[Job]],
-    mode: str,
-) -> RunPlan:
-    """Build a plan that runs each unique script once with the override mode.
-
-    Used for promote where DAG ordering is irrelevant.
-
-    Args:
-        pipelines (list[Path]): Pipelines to run
-        all_dags (dict): DAG definitions (used only to identify DAG vs standalone)
-        mode (str): The override mode (e.g., "promote")
-
-    Returns:
-        RunPlan: Execution plan with one run per unique script
-    """
-    pipeline_set = set(pipelines)
-    plan = RunPlan()
-    seen_scripts = set()
-
-    # Collect unique scripts from DAGs (in node order for display consistency)
-    for nodes in all_dags.values():
-        for node in nodes:
-            script = node.script
-            if script in pipeline_set and script not in seen_scripts:
-                seen_scripts.add(script)
-                plan.add_run(Job(script, mode))
-                plan.display_lines.append(f"   {run_label(script, mode)}")
-
-    # Add standalone scripts
-    for script in pipelines:
-        if script not in seen_scripts:
-            plan.add_run(Job(script, mode))
-            plan.display_lines.append(f"   {run_label(script, mode)} (standalone)")
-
-    return plan
 
 
 def _node_selected(node: Job, mode_filter: str | None) -> bool:
@@ -702,7 +636,7 @@ def resolve_mode(args: argparse.Namespace) -> str | None:
     Returns:
         str | None: Mode name (e.g., "dt") or None for default JSON modes
     """
-    for mode_name in ALL_MODES:
+    for mode_name in FILTER_MODES:
         if getattr(args, mode_name, False):
             return mode_name
     return None
@@ -877,7 +811,6 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--dt", action="store_true", help="Filter to DT mode (dynamic training)")
     mode_group.add_argument("--ts", action="store_true", help="Filter to temporal split evaluation mode")
-    mode_group.add_argument("--promote", action="store_true", help="Run all scripts in PROMOTE mode")
 
     return parser.parse_args(argv), extra_args
 

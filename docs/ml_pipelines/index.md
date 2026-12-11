@@ -95,7 +95,6 @@ Here the `ts` run depends on the `dt` run's FeatureSet. Mode selection at launch
 
 - **`--dt` / `--ts`** — run only nodes with that mode. Modeless nodes always run.
 - **no mode flag** — run every node (all modes), in dependency order.
-- **`--promote`** — run each unique script once, ignoring modes and edges.
 
 When you launch `--ts` alone, a `ts` node's input artifact has no producer in that
 run; the launcher assumes the `dt` run already created it and the job proceeds
@@ -147,7 +146,6 @@ Run `ml_pipeline_launcher` from a directory containing your pipeline scripts and
 ml_pipeline_launcher --dt --all            # Launch ALL pipelines in DT mode
 ml_pipeline_launcher --dt caco2            # Launch pipelines matching 'caco2' in DT mode
 ml_pipeline_launcher --ts --all            # Temporal-split ALL pipelines
-ml_pipeline_launcher --promote --all       # Promote ALL pipelines
 ml_pipeline_launcher caco2                 # Launch matching pipelines in their declared modes
 ml_pipeline_launcher --dt --dry-run        # Show what would launch, without launching
 ml_pipeline_launcher --local --dt aqsol    # Run a single pipeline locally
