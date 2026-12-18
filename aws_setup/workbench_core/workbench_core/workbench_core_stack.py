@@ -1109,15 +1109,18 @@ class WorkbenchCoreStack(Stack):
             actions=[
                 "bedrock:ListFoundationModels",
                 "bedrock:ListInferenceProfiles",
+                "bedrock:GetInferenceProfile",
+                "bedrock:GetAccountDataRetention",
+                "bedrock:GetTrustedAccessProgram",
             ],
             resources=["*"],  # List operations require "*" resource
         )
 
     def bedrock_invoke(self) -> iam.PolicyStatement:
-        """Bedrock permissions for invoking Claude models.
+        """Bedrock permissions for invoking Bosco models.
 
         Returns:
-            iam.PolicyStatement: The policy statement for Claude model invocation.
+            iam.PolicyStatement: The policy statement for Bosco model invocation.
         """
         return iam.PolicyStatement(
             actions=[
@@ -1129,6 +1132,7 @@ class WorkbenchCoreStack(Stack):
                 # The region is a wildcard because invoking through an inference
                 # profile requires model access in every region it can route to.
                 "arn:aws:bedrock:*::foundation-model/anthropic.*",
+                "arn:aws:bedrock:*::foundation-model/openai.gpt-5.5",
                 # Claude 4.x models are only reachable via an inference profile
                 f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/*",
             ],

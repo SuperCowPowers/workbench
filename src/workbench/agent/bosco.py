@@ -1,6 +1,6 @@
 """Bosco: the Workbench ML agent.
 
-Runs Claude in the REPL with tools that execute against the user's live
+Runs Bosco in the REPL with tools that execute against the user's live
 session. Anything typed that isn't valid Python is routed here:
 
     what pxr models do we have?           # auto-routed
@@ -17,7 +17,9 @@ from contextlib import contextmanager
 # Workbench Imports
 from workbench.utils.repl_utils import colors, cprint, Spinner, render_markdown
 from workbench.utils.log_utils import log_level
-from workbench.utils.llm_utils import message_stream, model_id, llm_provider, BEDROCK_PRICE_FACTOR, CLAUDE_MODELS
+from workbench.agent import claude, openai
+from workbench.agent.model_api import Adapter, Reply
+from workbench.utils.llm_utils import CLAUDE_MODELS
 from workbench.utils.config_manager import ConfigManager
 from workbench.utils.job_tracker import job_updates
 from workbench.utils.sso_utils import with_sso_renewal
@@ -75,18 +77,9 @@ EFFORT_KEY = "BOSCO_EFFORT"
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
 
-# USD per token by model (Anthropic list pricing; Bedrock adds BEDROCK_PRICE_FACTOR),
-# and the models BOSCO_MODEL accepts. Cache write is the 1.25x (5-minute ephemeral) rate we use.
-_RATES = {
-    "claude-opus-5-5": {"input": 4.0e-6, "output": 20.0e-6, "cache_read": 0.2e-6, "cache_write": 5.0e-6},
-    "claude-opus-5": {"input": 5.0e-6, "output": 25.0e-6, "cache_read": 0.5e-6, "cache_write": 6.25e-6},
-    "claude-sonnet-5": {"input": 2.0e-6, "output": 10.0e-6, "cache_read": 0.2e-6, "cache_write": 2.5e-6},
-}
-
-# A declined turn is retried once on this model, which then serves the rest of that
-# turn. Opus 5.5 runs a broader set of safety classifiers than Opus 5, which can
-# flag legitimate drug-discovery work.
-REFUSAL_FALLBACK = "claude-opus-5"
+# Register approved model families here. Account routing remains independent.
+MODELS: dict[str, Adapter] = {**claude.MODELS, **openai.MODELS}
+DEFAULT_MODEL = CLAUDE_MODELS[0]
 
 # Content blocks bound to the exact conversation before them (see _trim_history).
 _THINKING_BLOCKS = ("thinking", "redacted_thinking")
@@ -172,10 +165,12 @@ def _system_prompt() -> str:
 
 def _model() -> str:
     """The bare model name for this turn, from the user's config."""
-    name = ConfigManager().get_config(MODEL_KEY, CLAUDE_MODELS[0])
-    if name not in _RATES:
-        log.warning(f"Unknown {MODEL_KEY} {name!r}; using {CLAUDE_MODELS[0]!r} ({', '.join(_RATES)})")
-        return CLAUDE_MODELS[0]
+    name = ConfigManager().get_config(MODEL_KEY, DEFAULT_MODEL)
+    if name == openai.PROFILE:
+        return openai.MODEL
+    if name not in MODELS:
+        log.warning(f"Unknown {MODEL_KEY} {name!r}; using {DEFAULT_MODEL!r} ({', '.join(MODELS)})")
+        return DEFAULT_MODEL
     return name
 
 
@@ -251,45 +246,12 @@ def _trim_history() -> None:
         _history[:] = [m for m in map(_without_thinking, _history) if m["content"]]
 
 
-def _cached_messages() -> list:
-    """History with a cache breakpoint on the newest message.
-
-    Each round of a turn resends tools + system + the whole conversation, so the
-    prefix is identical every time. One rolling breakpoint at the end lets all of
-    it come back as a cache read instead of being re-billed.
-
-    The last message is always a user message here (a prompt or tool results),
-    which is why only those two content shapes need handling.
-    """
-    if not _history:
-        return _history
-    messages = list(_history)
-    last = messages[-1]
-    content = last["content"]
-    if isinstance(content, str):
-        content = [{"type": "text", "text": content}]
-    else:
-        content = [dict(block) for block in content]
-    content[-1] = {**content[-1], "cache_control": {"type": "ephemeral"}}
-    messages[-1] = {**last, "content": content}
-    return messages
-
-
-def _track_usage(usage, model: str) -> None:
-    """Accumulate one API call's token counts and cost onto bosco.usage (session totals)."""
-    counts = {
-        "input": usage.input_tokens,
-        "output": usage.output_tokens,
-        "cache_read": getattr(usage, "cache_read_input_tokens", 0) or 0,
-        "cache_write": getattr(usage, "cache_creation_input_tokens", 0) or 0,
-    }
-    rates = _RATES[model]
-    factor = BEDROCK_PRICE_FACTOR if llm_provider() == "bedrock" else 1.0
+def _track_usage(reply: Reply) -> None:
+    counts = reply.counts
     for key, n in counts.items():
         bosco.usage[key] += n
     bosco.usage["calls"] += 1
-    cost = factor * sum(counts[k] * rates[k] for k in counts)
-    bosco.usage["cost_usd"] = round(bosco.usage["cost_usd"] + cost, 4)
+    bosco.usage["cost_usd"] = round(bosco.usage["cost_usd"] + reply.cost_usd, 4)
 
 
 def _phase_label(kind: str, tool_name: str) -> str:
@@ -313,55 +275,59 @@ class _Refused(Exception):
     """The model declined this turn."""
 
 
-def _refusal_note(details) -> str:
+def _refusal_note(details, label="Claude") -> str:
     """What to tell the user about a declined request. The details can be None, and often lack an explanation."""
     reason = details and (details.explanation or details.category)
-    declined = f"Claude declined this request ({reason})." if reason else "Claude declined this request."
+    declined = f"{label} declined this request ({reason})." if reason else f"{label} declined this request."
     return f"{declined} It was dropped from the conversation, so you can keep going."
 
 
 def _log_refusal(model: str, details, round_num: int) -> None:
-    """Record a declined round: the model, the category, and the prompt of the turn it came in.
+    """Record a declined round: the model, the category, and round without logging user input.
 
     Round 0 was declined on the prompt itself; a later round was declined after tool results.
     """
-    prompt = next((m["content"] for m in reversed(_history) if isinstance(m["content"], str)), "")
     category = getattr(details, "category", None)
-    log.warning(f"Bosco refusal: model={model} category={category} round={round_num} prompt={prompt[:500]!r}")
+    log.warning(f"Bosco refusal: model={model} category={category} round={round_num}")
 
 
 def _send(model: str):
     """One round of the conversation on the given model, with its usage tracked."""
     with _spinner("🐶  Bosco is thinking:"):
-        response = message_stream(
+        response = MODELS[model].send(
             on_phase=_show_phase,
-            model=model_id(model),
+            model=model,
             max_tokens=MAX_TOKENS,
-            output_config={"effort": _effort()},
+            effort=_effort(),
             system=_system_prompt(),
             tools=TOOL_SCHEMAS,
-            messages=_cached_messages(),
+            history=list(_history),
         )
-    _track_usage(response.usage, model)
+    _track_usage(response)
     return response
 
 
 def _run_turn(namespace: dict) -> None:
-    """Send the current history, running tools until Claude is done."""
+    """Send the current history, running tools until the model is done."""
+    model = _model()
+    adapter = MODELS[model]
+    fallback = adapter.fallback
+    if fallback and MODELS.get(fallback) is not adapter:
+        raise ValueError("Fallback must use the same model adapter")
     fell_back = False
     for round_num in range(MAX_TOOL_ROUNDS):
-        model = REFUSAL_FALLBACK if fell_back else _model()
         response = _send(model)
 
         # Content is empty or partial on a refusal, so none of it is shown or kept.
-        if response.stop_reason == "refusal" and model != REFUSAL_FALLBACK:
+        if response.stop_reason == "refusal" and fallback and model != fallback:
             _log_refusal(model, response.stop_details, round_num)
-            cprint("darkyellow", f"{model} declined this request; retrying on {REFUSAL_FALLBACK}.")
+            cprint("darkyellow", f"{model} declined this request; retrying on {fallback}.")
             fell_back = True
-            response = _send(REFUSAL_FALLBACK)
+            model = fallback
+            response = _send(fallback)
         if response.stop_reason == "refusal":
-            _log_refusal(REFUSAL_FALLBACK, response.stop_details, round_num)
-            raise _Refused(_refusal_note(response.stop_details))
+            _log_refusal(model, response.stop_details, round_num)
+            raise _Refused(_refusal_note(response.stop_details, adapter.label))
 
         text = _text_of(response)
         if text:
@@ -388,13 +354,19 @@ def _run_turn(namespace: dict) -> None:
             results.append({"type": "tool_result", "tool_use_id": block.id, "content": content})
         _history.append({"role": "user", "content": results})
 
+        # A settings tool can change models immediately within the same family.
+        if not fell_back:
+            selected = _model()
+            if MODELS[selected] is adapter:
+                model = selected
+
     cprint("darkyellow", f"Stopped after {MAX_TOOL_ROUNDS} tool rounds.")
 
 
 def _close_pending_tools(note: str) -> None:
     """Give any unanswered tool_use blocks a result.
 
-    An interrupt can land after Claude asks for a tool but before we return the
+    An interrupt can land after the model asks for a tool but before we return the
     result. The API rejects that pairing on the next call, so the conversation
     would be stuck; closing them out keeps the history usable.
     """

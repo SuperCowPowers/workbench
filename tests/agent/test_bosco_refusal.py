@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from workbench.agent import bosco as bosco_mod
+from workbench.agent import bosco as bosco_mod, claude
 
 PREFERRED = "claude-opus-5-5"
-FALLBACK = bosco_mod.REFUSAL_FALLBACK
+FALLBACK = claude.REFUSAL_FALLBACK
 USAGE = SimpleNamespace(input_tokens=10, output_tokens=0)
 BIO = SimpleNamespace(category="bio", explanation=None)
 
@@ -44,8 +44,8 @@ def world(monkeypatch):
         return world.responses.pop(0)
 
     monkeypatch.setattr(bosco_mod, "_history", world.history)
-    monkeypatch.setattr(bosco_mod, "message_stream", stream)
-    monkeypatch.setattr(bosco_mod, "model_id", lambda name: name)
+    monkeypatch.setattr(claude, "message_stream", stream)
+    monkeypatch.setattr(claude, "model_id", lambda name: name)
     monkeypatch.setattr(bosco_mod, "_model", lambda: world.model)
     monkeypatch.setattr(bosco_mod, "job_updates", lambda prompt: prompt)
     monkeypatch.setattr(bosco_mod, "_namespace", lambda: {})

@@ -126,10 +126,7 @@ def egress_text() -> str:
 # Where the conversation itself goes. The egress modes cover requests the agent
 # makes; this covers the prompts, which carry whatever it has already read.
 PROVIDER_EGRESS = {
-    "bedrock": (
-        "This conversation runs on Claude through Bedrock inside the user's own AWS "
-        "account, so the prompts never leave it."
-    ),
+    "bedrock": ("This conversation runs through Amazon Bedrock in the user's AWS " "account using the Workbench role."),
     "anthropic": (
         "This conversation runs on Claude through the Anthropic API rather than the "
         "user's own AWS account, so prompt content -- including anything you read from "

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from workbench.agent import bosco as bosco_mod
+from workbench.agent import bosco as bosco_mod, claude
 from workbench.utils.config_manager import ConfigManager
 
 SONNET = "claude-sonnet-5"
@@ -59,17 +59,18 @@ def test_every_effort_level_is_accepted(config):
 
 def test_default_and_fallback_models_have_a_rate(config):
     """An unpriced model would raise a KeyError in cost tracking on every turn it runs."""
-    assert bosco_mod.CLAUDE_MODELS[0] in bosco_mod._RATES
-    assert bosco_mod.REFUSAL_FALLBACK in bosco_mod._RATES
+    assert bosco_mod.CLAUDE_MODELS[0] in claude._RATES
+    assert claude.REFUSAL_FALLBACK in claude._RATES
 
 
 @pytest.mark.parametrize(
-    "provider, factor", [("anthropic", 1.0), ("trial", 1.0), ("bedrock", bosco_mod.BEDROCK_PRICE_FACTOR)]
+    "provider, factor", [("anthropic", 1.0), ("trial", 1.0), ("bedrock", claude.BEDROCK_PRICE_FACTOR)]
 )
 def test_usage_is_priced_at_the_model_and_provider_that_ran(fresh_usage, monkeypatch, provider, factor):
-    monkeypatch.setattr(bosco_mod, "llm_provider", lambda: provider)
-    bosco_mod._track_usage(USAGE, SONNET)
-    rates = bosco_mod._RATES[SONNET]
+    monkeypatch.setattr(claude, "llm_provider", lambda: provider)
+    counts, cost = claude._price(USAGE, SONNET)
+    bosco_mod._track_usage(bosco_mod.Reply([], "end_turn", counts, cost))
+    rates = claude._RATES[SONNET]
     assert fresh_usage["cost_usd"] == round(factor * (1000 * rates["input"] + 100 * rates["output"]), 4)
 
 
@@ -81,8 +82,8 @@ def test_turn_sends_the_configured_settings(config, fresh_usage, monkeypatch):
         sent.update(kwargs)
         return SimpleNamespace(usage=USAGE, content=[], stop_reason="end_turn")
 
-    monkeypatch.setattr(bosco_mod, "message_stream", stream)
-    monkeypatch.setattr(bosco_mod, "model_id", lambda name: f"profile.{name}")
+    monkeypatch.setattr(claude, "message_stream", stream)
+    monkeypatch.setattr(claude, "model_id", lambda name: f"profile.{name}")
     monkeypatch.setattr(bosco_mod, "_history", [{"role": "user", "content": "hi"}])
     monkeypatch.setattr(bosco_mod, "_system_prompt", lambda: "system")
 

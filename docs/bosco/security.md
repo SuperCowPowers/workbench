@@ -6,7 +6,7 @@ compounds. That is what makes it useful, and for any organization whose
 chemistry is proprietary it raises a fair question. Not *whether* that data
 reaches a language model, but **which boundary it crosses to get there**.
 
-Bosco runs Claude through **Amazon Bedrock**, which keeps that boundary inside
+Bosco runs Claude or GPT-5.5 through **Amazon Bedrock**, which keeps that boundary inside
 AWS: prompts are authenticated by your existing Workbench IAM roles, billed
 through your AWS account, and never leave AWS.
 
@@ -46,6 +46,25 @@ The config file lives at:
     Fable, which is not available under [zero data
     retention](#zero-data-retention). Non-Anthropic models (Llama, Mistral,
     Titan) are not supported.
+
+### GPT-5.5 on Bedrock Runtime
+
+Set `BOSCO_MODEL` to `openai.gpt-5.5` to use the US cross-region profile
+`us.openai.gpt-5.5`. This requires a US deployment that permits cross-region
+processing. There is no direct OpenAI API path or automatic fallback to Claude.
+The effort setting `max` maps to `xhigh`. Start a fresh REPL for a separate conversation.
+
+Run `bedrock_verify openai.gpt-5.5` before switching. It checks account retention
+(`none`), [OpenAI ZDR enrollment](https://docs.aws.amazon.com/bedrock/latest/userguide/openai-zdr.html)
+(`enabled`) and profile status (`ACTIVE`), then sends a synthetic streaming request.
+Bosco repeats these checks before each GPT request. This checks account settings,
+not local logs, project overrides or Workbench session storage.
+
+Existing installations need the updated Workbench role policy. Grant
+`bedrock:GetAccountDataRetention`, `bedrock:GetTrustedAccessProgram` and
+`bedrock:GetInferenceProfile` plus model invocation and streaming on the profile
+and its destination foundation models. Deploying these permissions does not enroll
+the account. The verifier never changes retention or enrollment.
 
 ### Verify
 

@@ -255,7 +255,8 @@ class WorkbenchShell:
             bosco_utils = importlib.import_module("workbench.utils.bosco_utils")
             self.commands["show_session"] = bosco_utils.show_session
             self.commands["recent_sessions"] = bosco_utils.recent_sessions
-            cprint("lightpurple", f"Bosco: Claude via {PROVIDER_LABELS[self.bosco_provider]}")
+            model = self.cm.get_config("BOSCO_MODEL", "Claude")
+            cprint("lightpurple", f"Bosco: {model} via {PROVIDER_LABELS[self.bosco_provider]}")
 
         self.commands["show"] = show
 
