@@ -8,7 +8,7 @@ Usage:
 Example:
     bedrock_verify
     bedrock_verify --list
-    bedrock_verify openai.gpt-5.5
+    bedrock_verify openai.gpt-6.3-astra
 
 Runs a tiny round-trip against Bedrock using the Workbench assumed role and
 region. See docs/bosco/security.md for setup.
@@ -45,11 +45,11 @@ def list_models():
         params["nextToken"] = page["nextToken"]
 
 
-def verify_gpt():
+def verify_gpt(model):
     """Exercise the actual adapter and assumed role with synthetic content only."""
     try:
-        reply = openai.MODELS[openai.MODEL].send(
-            model=openai.MODEL,
+        reply = openai.MODELS[model].send(
+            model=model,
             system="",
             history=[{"role": "user", "content": "Reply with READY only."}],
             tools=[],
@@ -63,7 +63,7 @@ def verify_gpt():
             raise RuntimeError(f"No completed text response ({reply.stop_reason})")
         cprint("lightgreen", f"Success: {text}")
     except Exception as exc:
-        cprint("red", f"GPT-5.5 verification failed: {exc}")
+        cprint("red", f"{model} verification failed: {exc}")
         cprint("lightblue", DOC_HINT)
         sys.exit(1)
 
@@ -75,18 +75,16 @@ def main():
 
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     configured = ConfigManager().get_config("BOSCO_MODEL")
-    model_id = (
-        args[0] if args else (configured if configured in (openai.MODEL, openai.PROFILE) else default_model("bedrock"))
-    )
+    model_id = args[0] if args else (openai.resolve(configured) or default_model("bedrock"))
 
     clamp = AWSAccountClamp()
     cprint("lightpurple", f"Region: {clamp.region}")
     cprint("lightpurple", f"Model:  {model_id}")
 
-    if model_id in (openai.MODEL, openai.PROFILE):
-        return verify_gpt()
+    if model := openai.resolve(model_id):
+        return verify_gpt(model)
     if "openai." in model_id:
-        sys.exit(f"Unsupported OpenAI model. Use {openai.MODEL}.")
+        sys.exit(f"Unsupported OpenAI model. Use {openai.MODEL} or {openai.ASTRA}.")
     ok, detail = ping_model(model_id, provider="bedrock")
     if not ok:
         cprint("red", f"Bedrock call failed: {detail}")

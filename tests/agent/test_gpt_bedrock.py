@@ -103,9 +103,10 @@ def test_verifier_blocks_unverified_requests(aws, monkeypatch, method, result):
     runtime.converse_stream.assert_not_called()
 
 
-def test_configured_verifier(aws, monkeypatch, capsys):
+@pytest.mark.parametrize("model", [openai.MODEL, openai.ASTRA, "us." + openai.ASTRA])
+def test_configured_verifier(aws, monkeypatch, capsys, model):
     _, runtime = aws
-    monkeypatch.setattr(ConfigManager(), "config", {"BOSCO_MODEL": openai.MODEL})
+    monkeypatch.setattr(ConfigManager(), "config", {"BOSCO_MODEL": model})
     assert bosco.MODELS[bosco._model()].fallback is None
     monkeypatch.setattr(sys, "argv", ["bedrock_verify"])
     runtime.converse_stream.return_value["stream"].__iter__.return_value = [
@@ -114,6 +115,9 @@ def test_configured_verifier(aws, monkeypatch, capsys):
         *tail("end_turn"),
     ]
     bedrock_verify.main()
+    expected = "us." + model.removeprefix("us.")
+    assert runtime.converse_stream.call_args.kwargs["modelId"] == expected
+    aws[0].get_inference_profile.assert_called_once_with(inferenceProfileIdentifier=expected)
     assert "Success: READY" in capsys.readouterr().out
 
 
@@ -137,3 +141,11 @@ def test_filtered_and_truncated_events():
         assert not reply.content
     with pytest.raises(RuntimeError, match="Incomplete"):
         openai._reply([], lambda *_: None)
+
+
+@pytest.mark.parametrize("tokens,price", [(272000, 8.80), (272001, 17.60)])
+def test_astra_context_pricing(tokens, price):
+    events = tail("end_turn")
+    events[-1]["metadata"]["usage"] = {"inputTokens": tokens, "outputTokens": 0}
+    reply = openai._reply(events, lambda *_: None, openai.ASTRA)
+    assert reply.cost_usd == pytest.approx(tokens * price / 1e6)

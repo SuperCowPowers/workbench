@@ -6,7 +6,7 @@ compounds. That is what makes it useful, and for any organization whose
 chemistry is proprietary it raises a fair question. Not *whether* that data
 reaches a language model, but **which boundary it crosses to get there**.
 
-Bosco runs Claude or GPT-5.5 through **Amazon Bedrock**, which keeps that boundary inside
+Bosco runs Claude, GPT-5.5 or GPT-6.3 Astra through **Amazon Bedrock**, which keeps that boundary inside
 AWS: prompts are authenticated by your existing Workbench IAM roles, billed
 through your AWS account, and never leave AWS.
 
@@ -47,7 +47,11 @@ The config file lives at:
     retention](#zero-data-retention). Non-Anthropic models (Llama, Mistral,
     Titan) are not supported.
 
-### GPT-5.5 on Bedrock Runtime
+### GPT-5.5 and GPT-6.3 Astra on Bedrock Runtime
+
+For Astra, run `bedrock_verify openai.gpt-6.3-astra` and set `BOSCO_MODEL` to
+`openai.gpt-6.3-astra`. Bosco uses the US profile `us.openai.gpt-6.3-astra`.
+Both models require the same retention checks and model-specific IAM access.
 
 Set `BOSCO_MODEL` to `openai.gpt-5.5` to use the US cross-region profile
 `us.openai.gpt-5.5`. This requires a US deployment that permits cross-region

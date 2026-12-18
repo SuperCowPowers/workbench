@@ -1133,6 +1133,7 @@ class WorkbenchCoreStack(Stack):
                 # profile requires model access in every region it can route to.
                 "arn:aws:bedrock:*::foundation-model/anthropic.*",
                 "arn:aws:bedrock:*::foundation-model/openai.gpt-5.5",
+                "arn:aws:bedrock:*::foundation-model/openai.gpt-6.3-astra",
                 # Claude 4.x models are only reachable via an inference profile
                 f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/*",
             ],

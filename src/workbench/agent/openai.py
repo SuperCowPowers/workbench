@@ -1,4 +1,4 @@
-"""GPT-5.5 via US Bedrock Runtime only. No OpenAI key or direct API path."""
+"""GPT models via US Bedrock Runtime only. No OpenAI key or direct API path."""
 
 import json
 from contextlib import closing
@@ -10,6 +10,19 @@ from workbench.utils.llm_utils import bedrock_client, llm_provider
 
 MODEL = "openai.gpt-5.5"
 PROFILE = "us." + MODEL
+ASTRA = "openai.gpt-6.3-astra"
+# US cross-region Standard USD per million tokens: input, output, cache read, cache write.
+# Each model has short and long (>272K input) rates.
+RATES = {
+    MODEL: ((5.50, 33, 0.55, 5.50), (11, 49.50, 1.10, 11)),
+    ASTRA: ((8.80, 44, 0.44, 11), (17.60, 66, 0.88, 22)),
+}
+
+
+def resolve(name):
+    """Accept either a Bosco model name or the matching US inference profile."""
+    bare = name.removeprefix("us.") if isinstance(name, str) else None
+    return bare if bare in RATES else None
 
 
 def _enrollment(client, session):
@@ -35,14 +48,14 @@ def _enrollment(client, session):
         return json.loads(response.content)["status"]
 
 
-def check_access(clamp, report=None):
+def check_access(clamp, profile, report=None):
     """Require affirmative checks on the same account and region before inference."""
     client = bedrock_client()
     errors = []
     checks = {
         "Runtime retention": (lambda: client.get_account_data_retention()["mode"], "none"),
         "OpenAI ZDR": (lambda: _enrollment(client, clamp.boto3_session), "enabled"),
-        PROFILE: (lambda: client.get_inference_profile(inferenceProfileIdentifier=PROFILE)["status"], "ACTIVE"),
+        profile: (lambda: client.get_inference_profile(inferenceProfileIdentifier=profile)["status"], "ACTIVE"),
     }
     for name, (read, expected) in checks.items():
         try:
@@ -56,7 +69,7 @@ def check_access(clamp, report=None):
         if value != expected:
             errors.append(f"{name} requires {expected}, got {value}")
     if errors:
-        raise RuntimeError("GPT-5.5 blocked. " + " | ".join(errors))
+        raise RuntimeError(f"{profile} blocked. " + " | ".join(errors))
 
 
 def _messages(history):
@@ -82,7 +95,7 @@ def _messages(history):
     return messages
 
 
-def _reply(events, on_phase):
+def _reply(events, on_phase, model=MODEL):
     blocks = []
     pending = {}
     reason = None
@@ -122,10 +135,10 @@ def _reply(events, on_phase):
         cache_read=usage.get("cacheReadInputTokens", 0),
         cache_write=usage.get("cacheWriteInputTokens", 0),
     )
-    # AWS GPT-5.5 Standard pricing per million tokens, short vs long context.
-    fresh = counts["input"] + counts["cache_write"]
-    rates = (11, 1.10, 49.50) if fresh + counts["cache_read"] > 272000 else (5.50, 0.55, 33)
-    cost = (fresh * rates[0] + counts["cache_read"] * rates[1] + counts["output"] * rates[2]) / 1e6
+    context = counts["input"] + counts["cache_read"] + counts["cache_write"]
+    rates = RATES[model][1 if context > 272000 else 0]
+    keys = ("input", "output", "cache_read", "cache_write")
+    cost = sum(counts[key] * rate for key, rate in zip(keys, rates)) / 1e6
     if reason in ("guardrail_intervened", "content_filtered", "refusal"):
         return Reply([], "refusal", counts, cost, Decline(reason, None))
     if reason not in ("end_turn", "stop_sequence", "tool_use", "max_tokens", "model_context_window_exceeded"):
@@ -149,21 +162,22 @@ def _reply(events, on_phase):
 
 
 class GPT:
-    label = "GPT-5.5"
+    label = "GPT"
     fallback = None
 
     def send(self, *, model, system, history, tools, effort, max_tokens, on_phase, report=None):
-        if model != MODEL or llm_provider() != "bedrock":
-            raise RuntimeError("GPT-5.5 requires a connected Workbench AWS account")
+        if model not in RATES or llm_provider() != "bedrock":
+            raise RuntimeError("GPT requires a connected Workbench AWS account")
         from workbench.core.cloud_platform.aws.aws_account_clamp import AWSAccountClamp
 
         clamp = AWSAccountClamp()
-        check_access(clamp, report)
+        profile = "us." + model
+        check_access(clamp, profile, report)
         client = clamp.boto3_session.client(
             "bedrock-runtime", region_name=clamp.region, config=Config(read_timeout=600)
         )
         request = dict(
-            modelId=PROFILE,
+            modelId=profile,
             messages=_messages(history),
             inferenceConfig={"maxTokens": max_tokens},
             outputConfig={"effort": "xhigh" if effort == "max" else effort},
@@ -184,7 +198,7 @@ class GPT:
                 ]
             }
         with closing(client.converse_stream(**request)["stream"]) as events:
-            return _reply(events, on_phase)
+            return _reply(events, on_phase, model)
 
 
-MODELS = {MODEL: GPT()}
+MODELS = dict.fromkeys(RATES, GPT())

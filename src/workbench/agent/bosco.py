@@ -166,8 +166,8 @@ def _system_prompt() -> str:
 def _model() -> str:
     """The bare model name for this turn, from the user's config."""
     name = ConfigManager().get_config(MODEL_KEY, DEFAULT_MODEL)
-    if name == openai.PROFILE:
-        return openai.MODEL
+    if gpt := openai.resolve(name):
+        return gpt
     if name not in MODELS:
         log.warning(f"Unknown {MODEL_KEY} {name!r}; using {DEFAULT_MODEL!r} ({', '.join(MODELS)})")
         return DEFAULT_MODEL

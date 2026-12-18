@@ -123,7 +123,9 @@ def llm_available() -> bool:
         bool: True if Bosco has a usable path to Claude.
     """
     provider = llm_provider()
-    if ConfigManager().get_config("BOSCO_MODEL") in ("openai.gpt-5.5", "us.openai.gpt-5.5"):
+    from workbench.agent.openai import resolve
+
+    if resolve(ConfigManager().get_config("BOSCO_MODEL")):
         # Keep the REPL available to surface actionable preflight errors on first use.
         return provider == "bedrock"
     if provider == "none":
