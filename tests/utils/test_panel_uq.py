@@ -295,7 +295,13 @@ def test_calibrator_endpoint_persistence_and_batch_inference():
             return dict(self._meta)
 
     ep = _DummyEndpoint()
-    cal = ConformalBandCalibrator(heads=("cmax", "log_tmax", "log_thalf"), corr=np.eye(3), scale_50=1.0, scale_80=1.15, log_heads=("log_tmax", "log_thalf"))
+    cal = ConformalBandCalibrator(
+        heads=("cmax", "log_tmax", "log_thalf"),
+        corr=np.eye(3),
+        scale_50=1.0,
+        scale_80=1.15,
+        log_heads=("log_tmax", "log_thalf"),
+    )
     cal.save_to_endpoint(ep)
     restored = ConformalBandCalibrator.load_from_endpoint(ep)
     assert restored.scale_80 == pytest.approx(1.15)
@@ -304,8 +310,16 @@ def test_calibrator_endpoint_persistence_and_batch_inference():
 
     rows = pd.DataFrame(
         [
-            _make_quantile_row({"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6}, {"cmax": 60.0, "log_tmax": 0.1, "log_thalf": 0.1}, suffix="_pred"),
-            _make_quantile_row({"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6}, {"cmax": 250.0, "log_tmax": 0.3, "log_thalf": 0.3}, suffix="_pred"),
+            _make_quantile_row(
+                {"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6},
+                {"cmax": 60.0, "log_tmax": 0.1, "log_thalf": 0.1},
+                suffix="_pred",
+            ),
+            _make_quantile_row(
+                {"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6},
+                {"cmax": 250.0, "log_tmax": 0.3, "log_thalf": 0.3},
+                suffix="_pred",
+            ),
         ],
         index=["tight", "wide"],
     )
@@ -313,7 +327,10 @@ def test_calibrator_endpoint_persistence_and_batch_inference():
 
     def factory(_row):
         return lambda d: bateman_from_exposure(
-            t[None, :], (10.0 ** d["log_tmax"])[:, None], (10.0 ** d["log_thalf"])[:, None], cmax=np.maximum(d["cmax"], 1.0)[:, None]
+            t[None, :],
+            (10.0 ** d["log_tmax"])[:, None],
+            (10.0 ** d["log_thalf"])[:, None],
+            cmax=np.maximum(d["cmax"], 1.0)[:, None],
         )
 
     out = predict_panel_uq(rows, restored, factory, n_samples=200, seed=42)
@@ -321,13 +338,15 @@ def test_calibrator_endpoint_persistence_and_batch_inference():
     assert out.loc["tight", "confidence"] > out.loc["wide", "confidence"]
     assert 0.0 < out.loc["wide", "confidence"] < out.loc["tight", "confidence"] <= 1.0
 
-    bl = predict_blended_uq(rows, {"m2a": restored, "m2b": restored}, {"m2a": factory, "m2b": factory}, n_samples=200, seed=42)
+    bl = predict_blended_uq(
+        rows, {"m2a": restored, "m2b": restored}, {"m2a": factory, "m2b": factory}, n_samples=200, seed=42
+    )
     assert bl.loc["tight", "fold_disagreement"] == pytest.approx(1.0, abs=1e-6)
     assert bl.loc["tight", "confidence"] > bl.loc["wide", "confidence"]
 
 
 def test_dose_scaled_draws_widens_only_when_extrapolating_from_ref_dose():
-    """dose_scaled_draws adds zero spread at ref_dose or on point evaluations, and widens smoothly with |log(dose/ref)|."""
+    """dose_scaled_draws adds zero spread at ref_dose/point calls and widens smoothly with |log(dose/ref)|."""
     base = np.full(1000, 100.0)
 
     # Exact identity at ref_dose
@@ -342,6 +361,8 @@ def test_dose_scaled_draws_widens_only_when_extrapolating_from_ref_dose():
 
     # Log10 spread grows monotonically as dose moves away from ref_dose (5 -> 30 -> 300 mg/kg)
     s_30 = np.std(np.log10(dose_scaled_draws(base, dose=30.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15, seed=7)))
-    s_300 = np.std(np.log10(dose_scaled_draws(base, dose=300.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15, seed=7)))
+    s_300 = np.std(
+        np.log10(dose_scaled_draws(base, dose=300.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15, seed=7))
+    )
     assert 0.0 < s_30 < s_300
     assert s_300 == pytest.approx(0.15 * np.log10(60.0), rel=0.1)

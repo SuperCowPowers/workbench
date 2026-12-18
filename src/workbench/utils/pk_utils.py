@@ -869,9 +869,13 @@ def pk_summary_quality(
             with np.errstate(divide="ignore", invalid="ignore"):
                 vals = np.where(vals > 0, np.log10(vals), np.nan)
             vals = pd.Series(vals, index=idx, dtype=float)
-        spread = vals.groupby(df[group_col]).transform(lambda s: float(s.max() - s.min()) if s.notna().sum() > 1 else 0.0)
+        spread = vals.groupby(df[group_col]).transform(
+            lambda s: float(s.max() - s.min()) if s.notna().sum() > 1 else 0.0
+        )
         rep_spread = spread > max_log10_spread
-        rep_pen = np.where(rep_spread, 0.20 + 0.15 * np.clip((spread.fillna(0.0) - max_log10_spread) / 0.5, 0.0, 1.0), 0.0)
+        rep_pen = np.where(
+            rep_spread, 0.20 + 0.15 * np.clip((spread.fillna(0.0) - max_log10_spread) / 0.5, 0.0, 1.0), 0.0
+        )
 
     score = 1.0 - f_pen - np.where(f_above_ceil & ~f_over_100, 0.15, 0.0) - np.where(extreme, 0.25, 0.0) - rep_pen
     score = np.where(hard, 0.0, np.clip(score, 0.0, 1.0))
@@ -934,8 +938,12 @@ def eccs_class(
     idx = df.index
     mw = pd.to_numeric(df[mw_col], errors="coerce") if mw_col in df.columns else pd.Series(np.nan, index=idx)
     papp = pd.to_numeric(df[papp_col], errors="coerce") if papp_col in df.columns else pd.Series(np.nan, index=idx)
-    pka_a = pd.to_numeric(df[pka_acid_col], errors="coerce") if pka_acid_col in df.columns else pd.Series(np.nan, index=idx)
-    pka_b = pd.to_numeric(df[pka_base_col], errors="coerce") if pka_base_col in df.columns else pd.Series(np.nan, index=idx)
+    pka_a = (
+        pd.to_numeric(df[pka_acid_col], errors="coerce") if pka_acid_col in df.columns else pd.Series(np.nan, index=idx)
+    )
+    pka_b = (
+        pd.to_numeric(df[pka_base_col], errors="coerce") if pka_base_col in df.columns else pd.Series(np.nan, index=idx)
+    )
 
     is_acidic = pka_a.notna() & (pka_a < ph)
     is_basic = pka_b.notna() & (pka_b > ph)
