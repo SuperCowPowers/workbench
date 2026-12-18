@@ -660,7 +660,11 @@ def detect_multi_dose(
     rows = {}
     for curve_id, group in curves.groupby(curve, sort=True):
         c = group[conc].to_numpy(float, na_value=np.nan)
-        flagged = group[blq].fillna(False).to_numpy(bool) if blq and blq in group.columns else np.zeros(len(group), dtype=bool)
+        flagged = (
+            group[blq].fillna(False).to_numpy(bool)
+            if blq and blq in group.columns
+            else np.zeros(len(group), dtype=bool)
+        )
         measured = flagged | ~np.isnan(c)
         below = (flagged | (np.nan_to_num(c) <= 0))[measured]
         rows[curve_id] = _detect_multi_dose_curve(

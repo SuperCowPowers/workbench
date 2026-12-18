@@ -234,7 +234,14 @@ def test_fit_conformal_calibrator():
     """fit_conformal_calibrator combines copula fitting and 50%/80% bisection cleanly."""
     rng = np.random.default_rng(1)
     n = 40
-    oof = pd.DataFrame({"a_obs": np.zeros(n), "a_prediction": rng.normal(size=n), "b_obs": np.zeros(n), "b_prediction": rng.normal(size=n)})
+    oof = pd.DataFrame(
+        {
+            "a_obs": np.zeros(n),
+            "a_prediction": rng.normal(size=n),
+            "b_obs": np.zeros(n),
+            "b_prediction": rng.normal(size=n),
+        }
+    )
 
     def factory(_corr, band):
         slope = 0.5 if band == "50" else 0.4

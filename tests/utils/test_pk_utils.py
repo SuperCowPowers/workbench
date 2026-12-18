@@ -281,7 +281,12 @@ def test_detect_multi_dose_identifies_bid_tid_and_filters_noise():
             # TID (q8h): two redoses at 8h and 16h
             _curve("tid_q8h", [0.5, 4.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0], [2000, 600, 40, 800, 300, 45, 250, 20]),
             # Embedded BLQ followed by a second dose
-            _curve("blq_redose", [0.5, 4.0, 8.0, 9.0, 12.0], [1000, 200, 0.0, 800, 100], blq=[False, False, True, False, False]),
+            _curve(
+                "blq_redose",
+                [0.5, 4.0, 8.0, 9.0, 12.0],
+                [1000, 200, 0.0, 800, 100],
+                blq=[False, False, True, False, False],
+            ),
             # Early absorption dip at 1h (< min_dose_interval_h) -> still 1 dose
             _curve("early_dip", [0.25, 0.5, 1.0, 2.0, 4.0, 8.0], [270, 200, 140, 2600, 1500, 180]),
             # Late LLOQ noise bump at 72h (0.02% of first peak < min_peak_fraction) -> still 1 dose

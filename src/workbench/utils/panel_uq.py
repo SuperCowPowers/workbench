@@ -465,7 +465,11 @@ def summarize_band_uq(
 
     lo80, hi80 = _band_bounds(band, "80")
     lo80, hi80 = np.atleast_1d(lo80), np.atleast_1d(hi80)
-    hw80 = float(np.median(0.5 * (np.log10(np.maximum(hi80[active], pred_floor)) - np.log10(np.maximum(lo80[active], pred_floor)))))
+    hw80 = float(
+        np.median(
+            0.5 * (np.log10(np.maximum(hi80[active], pred_floor)) - np.log10(np.maximum(lo80[active], pred_floor)))
+        )
+    )
 
     fold_hw80 = float(10.0**hw80)
     out: Dict[str, float] = {
@@ -479,7 +483,9 @@ def summarize_band_uq(
         lo50, hi50 = _band_bounds(band, "50")
         lo50, hi50 = np.atleast_1d(lo50), np.atleast_1d(hi50)
         hw50 = float(
-            np.median(0.5 * (np.log10(np.maximum(hi50[active], pred_floor)) - np.log10(np.maximum(lo50[active], pred_floor))))
+            np.median(
+                0.5 * (np.log10(np.maximum(hi50[active], pred_floor)) - np.log10(np.maximum(lo50[active], pred_floor)))
+            )
         )
         out["log10_half_width_50"] = hw50
         out["fold_half_width_50"] = float(10.0**hw50)
@@ -525,7 +531,9 @@ def blend_panel_bands(
     )
     w = raw_w / raw_w.sum()
 
-    pts = np.array([np.log10(np.maximum(np.atleast_1d(np.asarray(bands[m]["pt"], dtype=float)), pos_floor)) for m in names])
+    pts = np.array(
+        [np.log10(np.maximum(np.atleast_1d(np.asarray(bands[m]["pt"], dtype=float)), pos_floor)) for m in names]
+    )
     log_pt = np.average(pts, axis=0, weights=w)
     pt = 10.0**log_pt
 
@@ -705,8 +713,12 @@ def fit_conformal_calibrator(
     """
     log_tuple = tuple(log_heads)
     corr = fit_residual_copula(oof_df, heads, log_heads=log_tuple)
-    s50 = fit_parameter_scale(coverage_fn_factory(corr, "50"), target=0.50, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter)
-    s80 = fit_parameter_scale(coverage_fn_factory(corr, "80"), target=0.80, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter)
+    s50 = fit_parameter_scale(
+        coverage_fn_factory(corr, "50"), target=0.50, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter
+    )
+    s80 = fit_parameter_scale(
+        coverage_fn_factory(corr, "80"), target=0.80, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter
+    )
     return ConformalBandCalibrator(
         heads=tuple(heads),
         corr=corr,
