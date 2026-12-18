@@ -375,6 +375,59 @@ class ConformalBandCalibrator:
         )
 
 
+def curve_confidence(
+    fold_hw80: Any,
+    ref_fold: float = 5.0,
+    hard_fail: Optional[Any] = None,
+) -> Any:
+    """Map 80% band fold half-width (>= 1.0) to a continuous ``0.0`` to ``1.0`` confidence score.
+
+    Uses a smooth, batch-independent exponential decay in log10 fold space anchored at
+    ``ref_fold`` (where confidence equals ``0.5``):
+
+        confidence = 0.5 ** (log10(max(fold_hw80, 1.0)) / log10(ref_fold))
+
+    With ``ref_fold=5.0``: ``1.0x -> 1.00``, ``2.0x -> 0.74``, ``3.0x -> 0.62``,
+    ``5.0x -> 0.50``, ``10.0x -> 0.37``, ``25.0x -> 0.25``. NaN or ``hard_fail=True``
+    entries map to ``0.0``.
+
+    This continuous ``0.0`` to ``1.0`` score is the fundamental UQ confidence output;
+    downstream consumers, reports, and UIs can apply their own thresholds or categories.
+
+    Args:
+        fold_hw80 (float, np.ndarray, or pd.Series): 80% band fold half-width (>= 1.0).
+        ref_fold (float): Fold half-width mapped to confidence ``0.5``. Must be > 1.0.
+            Defaults to 5.0.
+        hard_fail (bool, np.ndarray, or pd.Series, optional): Mask of physical plausibility
+            violations (e.g., from ``pk_utils.plausibility_flags``); True forces ``0.0``.
+
+    Returns:
+        float, np.ndarray, or pd.Series: Confidence score(s) in ``[0.0, 1.0]``, matching
+        the input type.
+    """
+    if ref_fold <= 1.0:
+        raise ValueError(f"ref_fold must be > 1.0, got {ref_fold}")
+
+    is_scalar = np.ndim(fold_hw80) == 0 and not isinstance(fold_hw80, pd.Series)
+    is_series = isinstance(fold_hw80, pd.Series)
+
+    arr = np.asarray(fold_hw80, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        log_hw = np.log10(np.maximum(arr, 1.0))
+        conf = np.power(0.5, log_hw / np.log10(ref_fold))
+    conf = np.where(np.isfinite(arr) & (arr >= 1.0), np.clip(conf, 0.0, 1.0), 0.0)
+
+    if hard_fail is not None:
+        fail = np.asarray(hard_fail, dtype=bool)
+        conf = np.where(fail, 0.0, conf)
+
+    if is_scalar:
+        return float(conf)
+    if is_series:
+        return pd.Series(conf, index=fold_hw80.index, name="confidence", dtype=float)
+    return conf
+
+
 def _band_bounds(band: Mapping[str, np.ndarray], level: str) -> Tuple[np.ndarray, np.ndarray]:
     """Read lower/upper arrays for ``level`` ('50' or '80') from either raw or calibrated band dicts."""
     if f"cal_lo_{level}" in band and f"cal_hi_{level}" in band:
@@ -414,9 +467,11 @@ def summarize_band_uq(
     lo80, hi80 = np.atleast_1d(lo80), np.atleast_1d(hi80)
     hw80 = float(np.median(0.5 * (np.log10(np.maximum(hi80[active], pred_floor)) - np.log10(np.maximum(lo80[active], pred_floor)))))
 
+    fold_hw80 = float(10.0**hw80)
     out: Dict[str, float] = {
         "log10_half_width_80": hw80,
-        "fold_half_width_80": float(10.0**hw80),
+        "fold_half_width_80": fold_hw80,
+        "confidence": curve_confidence(fold_hw80),
         "active_fraction": float(np.mean(active)),
         "peak": peak,
     }
@@ -501,6 +556,7 @@ def blend_panel_bands(
     total_hw = float(np.sqrt(within_var + disagree_var))
     disagree_hw = float(np.sqrt(disagree_var))
 
+    fold_total = float(10.0**total_hw)
     return {
         "pt": pt,
         "lo_50": lo50,
@@ -512,7 +568,8 @@ def blend_panel_bands(
         "log10_disagreement": disagree_hw,
         "log10_total_hw80": total_hw,
         "fold_disagreement": float(10.0**disagree_hw),
-        "fold_total_hw80": float(10.0**total_hw),
+        "fold_total_hw80": fold_total,
+        "confidence": curve_confidence(fold_total),
     }
 
 
@@ -522,7 +579,10 @@ def assign_confidence_tiers(
     quantiles: Tuple[float, float] = (0.40, 0.75),
     hard_fail: Optional[pd.Series] = None,
 ) -> pd.Series:
-    """Map scalar uncertainty scores (lower = more confident) to ``high`` / ``medium`` / ``low`` tiers.
+    """Optional display helper mapping UQ scores (lower = better) to ``high`` / ``medium`` / ``low``.
+
+    Prefer :func:`curve_confidence` (continuous ``0.0`` to ``1.0``) as the fundamental model/panel
+    output so downstream consumers can choose their own categorical cutoffs.
 
     Args:
         uq_scores (pd.Series): Uncertainty score per compound/curve (e.g., ``fold_total_hw80``

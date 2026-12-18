@@ -17,6 +17,7 @@ from workbench.utils.pk_utils import (
     exposure,
     nca,
     nca_parameters,
+    pk_curve_quality,
     plausibility_flags,
     solve_ka_ke,
     unbound_concentration,
@@ -308,3 +309,31 @@ def test_detect_multi_dose_identifies_bid_tid_and_filters_noise():
 
     assert res.loc["blq_redose", "num_doses"] == 2
     assert np.isinf(res.loc["blq_redose", "max_rebound_ratio"])
+
+
+def test_pk_curve_quality_scores_clean_noisy_and_multidose_curves():
+    """pk_curve_quality gives 1.0 to clean single-dose, penalizes poor/sparse tails, and 0.0 to multi-dose/BLQ."""
+    t_clean = np.array([0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0])
+    c_clean = bateman_concentration(t_clean, 10.0, 2.0, 0.25, 2.0)
+    curves = pd.concat(
+        [
+            _curve("clean", t_clean, c_clean),
+            _curve("sparse", [0.5, 1.0, 2.0], [100.0, 200.0, 150.0]),
+            _curve("bid", [0.5, 1.0, 4.0, 8.0, 8.5, 12.0, 24.0], [1000, 800, 200, 20, 900, 150, 5]),
+            _curve("all_blq", [1.0, 2.0], [0.0, 0.0], blq=[True, True]),
+        ]
+    )
+    q = pk_curve_quality(curves)
+    assert q.loc["clean", "quality_score"] == pytest.approx(1.0)
+    assert not q.loc["clean", "is_multi_dose"]
+    assert not q.loc["clean", "sparse_curve"]
+
+    # Sparse with no terminal fit gets penalized but stays in (0, 1)
+    assert 0.0 < q.loc["sparse", "quality_score"] < 0.5
+    assert bool(q.loc["sparse", "sparse_curve"]) is True
+    assert bool(q.loc["sparse", "no_terminal_fit"]) is True
+
+    # Multi-dose and all-BLQ are hard-disqualified to 0.0
+    assert q.loc["bid", "quality_score"] == 0.0
+    assert q.loc["bid", "num_doses"] == 2
+    assert q.loc["all_blq", "quality_score"] == 0.0

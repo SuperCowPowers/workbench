@@ -78,6 +78,17 @@ MULTI_DOSE_COLUMNS = [
     "dose_interval_h",
 ]
 
+CURVE_QUALITY_COLUMNS = [
+    "num_doses",
+    "is_multi_dose",
+    "n_quant",
+    "sparse_curve",
+    "no_terminal_fit",
+    "high_extrap",
+    "poor_terminal_r2",
+    "quality_score",
+]
+
 
 def bateman_concentration(t, f_dose, volume, ke, ka):
     """Bateman one-compartment oral profile, mass units per volume unit. Broadcasts over all arguments."""
@@ -665,3 +676,77 @@ def detect_multi_dose(
     out["num_doses"] = out["num_doses"].astype(int)
     out["is_multi_dose"] = out["is_multi_dose"].astype(bool)
     return out
+
+
+def pk_curve_quality(
+    curves: pd.DataFrame,
+    curve: str = "curve_id",
+    time: str = "time_h",
+    conc: str = "conc",
+    blq: str = "blq",
+    route: str = "route",
+    min_quant_points: int = 4,
+    max_extrap_percent: float = 30.0,
+    min_terminal_r2: float = 0.85,
+) -> pd.DataFrame:
+    """Compute per-curve PK data quality flags and a continuous ``0.0`` to ``1.0`` ``quality_score``.
+
+    Combines :func:`detect_multi_dose` and :func:`nca` diagnostics so early PK pipelines can
+    filter or sample-weight curves without hardcoding categorical tiers:
+
+    - Hard disqualifiers (``quality_score = 0.0``): no quantifiable samples (``num_doses == 0``)
+      or repeat-dosing rebounds (``is_multi_dose``) when single-dose PK is expected.
+    - Soft penalties (subtracted smoothly from ``1.0``): sparse curve (``n_quant < min_quant_points``),
+      missing terminal fit (``lambda_z`` is NaN), high extrapolated AUC (``extrap_percent > max_extrap_percent``),
+      and poor terminal log-linear fit (``lambda_z_r2 < min_terminal_r2``).
+
+    Args:
+        curves (pd.DataFrame): One row per sample, same layout as :func:`nca`.
+        curve (str): Column identifying the curve. Defaults to "curve_id".
+        time (str): Sample time column (hours). Defaults to "time_h".
+        conc (str): Concentration column. Defaults to "conc".
+        blq (str): Boolean below-quantitation column, or None for none. Defaults to "blq".
+        route (str): Dosing route column, or None. Defaults to "route".
+        min_quant_points (int): Minimum quantifiable points before flagging ``sparse_curve``. Defaults to 4.
+        max_extrap_percent (float): Extrapolated AUC % threshold for ``high_extrap``. Defaults to 30.0.
+        min_terminal_r2 (float): Adjusted R² threshold for ``poor_terminal_r2``. Defaults to 0.85.
+
+    Returns:
+        pd.DataFrame: CURVE_QUALITY_COLUMNS indexed by ``curve``.
+    """
+    md = detect_multi_dose(curves, curve=curve, time=time, conc=conc, blq=blq)
+    nca_df = nca(curves, curve=curve, time=time, conc=conc, blq=blq, route=route)
+    n_quant = (nca_df["n_points"] - nca_df["n_blq"]).astype(int)
+    sparse = n_quant < min_quant_points
+    no_term = nca_df["lambda_z"].isna()
+    high_extrap = (nca_df["extrap_percent"] > max_extrap_percent).fillna(False)
+    poor_r2 = (nca_df["lambda_z_r2"] < min_terminal_r2).fillna(False)
+
+    # Smooth 0.0 - 1.0 quality score (0.0 for unusable or multi-dose curves)
+    extrap_pen = np.where(
+        high_extrap,
+        0.25 * np.clip((nca_df["extrap_percent"].fillna(0.0) - max_extrap_percent) / 40.0, 0.0, 1.0),
+        0.0,
+    )
+    r2_pen = np.where(
+        poor_r2,
+        0.25 * np.clip((min_terminal_r2 - nca_df["lambda_z_r2"].fillna(min_terminal_r2)) / 0.35, 0.0, 1.0),
+        0.0,
+    )
+    score = 1.0 - np.where(sparse, 0.35, 0.0) - np.where(no_term, 0.30, 0.0) - extrap_pen - r2_pen
+    hard_bad = (md["num_doses"] == 0) | md["is_multi_dose"]
+    score = np.where(hard_bad, 0.0, np.clip(score, 0.0, 1.0))
+
+    return pd.DataFrame(
+        {
+            "num_doses": md["num_doses"].astype(int),
+            "is_multi_dose": md["is_multi_dose"].astype(bool),
+            "n_quant": n_quant,
+            "sparse_curve": sparse.astype(bool),
+            "no_terminal_fit": no_term.astype(bool),
+            "high_extrap": high_extrap.astype(bool),
+            "poor_terminal_r2": poor_r2.astype(bool),
+            "quality_score": score.astype(float),
+        },
+        index=md.index,
+    )

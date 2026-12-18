@@ -11,6 +11,7 @@ from workbench.utils.panel_uq import (
     ConformalBandCalibrator,
     assign_confidence_tiers,
     blend_panel_bands,
+    curve_confidence,
     evaluate_selective_uq,
     fit_conformal_calibrator,
     fit_parameter_scale,
@@ -243,3 +244,28 @@ def test_fit_conformal_calibrator():
     assert cal.scale_50 == pytest.approx(1.0, abs=0.03)
     assert cal.scale_80 == pytest.approx(2.0, abs=0.03)
     assert cal.metadata["panel"] == "test"
+
+
+def test_curve_confidence_monotonic_and_respects_hard_fail():
+    """curve_confidence maps fold half-width to [0, 1] with ref_fold -> 0.5 and hard_fail -> 0.0."""
+    assert curve_confidence(1.0) == pytest.approx(1.0)
+    assert curve_confidence(5.0, ref_fold=5.0) == pytest.approx(0.5)
+    assert curve_confidence(25.0, ref_fold=5.0) == pytest.approx(0.25)
+    assert curve_confidence(np.nan) == 0.0
+    assert curve_confidence(2.0, hard_fail=True) == 0.0
+
+    s = pd.Series([1.0, 2.0, 5.0, 10.0, np.nan], index=list("abcde"))
+    fail = pd.Series([False, True, False, False, False], index=s.index)
+    out = curve_confidence(s, ref_fold=5.0, hard_fail=fail)
+    assert isinstance(out, pd.Series)
+    assert out["a"] == pytest.approx(1.0)
+    assert out["b"] == 0.0
+    assert out["c"] == pytest.approx(0.5)
+    assert out["c"] > out["d"] > 0.0
+    assert out["e"] == 0.0
+
+    # summarize_band_uq and blend_panel_bands expose continuous confidence directly
+    pt = np.full(6, 100.0)
+    band = {"pt": pt, "lo_50": pt / 1.5, "hi_50": pt * 1.5, "lo_80": pt / 5.0, "hi_80": pt * 5.0}
+    assert summarize_band_uq(band)["confidence"] == pytest.approx(0.5, rel=1e-3)
+    assert blend_panel_bands({"m1": band, "m2": band})["confidence"] == pytest.approx(0.5, rel=1e-3)
