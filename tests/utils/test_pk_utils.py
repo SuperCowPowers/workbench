@@ -13,6 +13,7 @@ from workbench.utils.pk_utils import (
     bateman_unit_peak,
     bateman_unit_peak_auc,
     curve_fold_error,
+    detect_multi_dose,
     exposure,
     nca,
     nca_parameters,
@@ -266,3 +267,44 @@ def test_bateman_from_exposure_cmax_and_auc_anchors():
         bateman_from_exposure(t, tmax, t_half)
     with pytest.raises(ValueError):
         bateman_from_exposure(t, tmax, t_half, cmax=cmax, auc=expected_auc)
+
+
+def test_detect_multi_dose_identifies_bid_tid_and_filters_noise():
+    """detect_multi_dose counts real BID/TID redoses while ignoring early absorption dips and LLOQ tail noise."""
+    curves = pd.concat(
+        [
+            # Clean single-dose Bateman curve
+            _curve("single", [0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 24.0], [500, 1000, 900, 400, 100, 30, 5]),
+            # BID (q8h): sharp rebound at 8.5h after 8h trough
+            _curve("bid_q8h", [0.5, 1.0, 4.0, 8.0, 8.5, 12.0, 24.0], [1000, 800, 200, 20, 900, 150, 5]),
+            # TID (q8h): two redoses at 8h and 16h
+            _curve("tid_q8h", [0.5, 4.0, 8.0, 10.0, 12.0, 16.0, 20.0, 24.0], [2000, 600, 40, 800, 300, 45, 250, 20]),
+            # Embedded BLQ followed by a second dose
+            _curve("blq_redose", [0.5, 4.0, 8.0, 9.0, 12.0], [1000, 200, 0.0, 800, 100], blq=[False, False, True, False, False]),
+            # Early absorption dip at 1h (< min_dose_interval_h) -> still 1 dose
+            _curve("early_dip", [0.25, 0.5, 1.0, 2.0, 4.0, 8.0], [270, 200, 140, 2600, 1500, 180]),
+            # Late LLOQ noise bump at 72h (0.02% of first peak < min_peak_fraction) -> still 1 dose
+            _curve("lloq_noise", [0.5, 3.0, 12.0, 24.0, 48.0, 72.0], [250_000, 90_000, 2700, 120, 3.0, 45.0]),
+            # All BLQ -> 0 doses
+            _curve("all_blq", [1.0, 2.0, 4.0], [0.0, 0.0, 0.0], blq=[True, True, True]),
+        ]
+    )
+    res = detect_multi_dose(curves)
+
+    assert res.loc["single", "num_doses"] == 1 and not res.loc["single", "is_multi_dose"]
+    assert res.loc["early_dip", "num_doses"] == 1 and not res.loc["early_dip", "is_multi_dose"]
+    assert res.loc["lloq_noise", "num_doses"] == 1 and not res.loc["lloq_noise", "is_multi_dose"]
+    assert res.loc["all_blq", "num_doses"] == 0 and not res.loc["all_blq", "is_multi_dose"]
+
+    assert res.loc["bid_q8h", "num_doses"] == 2
+    assert bool(res.loc["bid_q8h", "is_multi_dose"]) is True
+    assert res.loc["bid_q8h", "first_redose_h"] == pytest.approx(8.0)
+    assert res.loc["bid_q8h", "dose_interval_h"] == pytest.approx(8.0)
+    assert res.loc["bid_q8h", "max_rebound_ratio"] == pytest.approx(45.0)
+
+    assert res.loc["tid_q8h", "num_doses"] == 3
+    assert res.loc["tid_q8h", "first_redose_h"] == pytest.approx(8.0)
+    assert res.loc["tid_q8h", "dose_interval_h"] == pytest.approx(8.0)
+
+    assert res.loc["blq_redose", "num_doses"] == 2
+    assert np.isinf(res.loc["blq_redose", "max_rebound_ratio"])

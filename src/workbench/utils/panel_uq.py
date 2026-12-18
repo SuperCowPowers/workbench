@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, Mapping, Optional, Sequence, T
 
 import numpy as np
 import pandas as pd
-from scipy.special import ndtr
+from scipy.special import expit, logit, ndtr
 from scipy.stats import spearmanr
 
 QUANTILE_NAMES: Tuple[str, ...] = (
@@ -63,10 +63,24 @@ def read_quantile_vector(row: pd.Series, head: str) -> np.ndarray:
     return np.maximum.accumulate(vals)
 
 
-def _scale_quantiles(qv: np.ndarray, scale: float, is_log: bool) -> np.ndarray:
+def _scale_quantiles(
+    qv: np.ndarray,
+    scale: float,
+    is_log: bool,
+    logit_bounds: Optional[Tuple[float, float]] = None,
+) -> np.ndarray:
     """Stretch or shrink a head's quantile vector around its median by ``scale``."""
     if abs(scale - 1.0) < 1e-9:
         return qv
+    if logit_bounds is not None:
+        lo, hi = logit_bounds
+        span = hi - lo
+        eps = 1e-4
+        p = np.clip((qv - lo) / span, eps, 1.0 - eps)
+        lq = logit(p)
+        l50 = lq[_MEDIAN_IDX]
+        scaled = lo + span * expit(l50 + scale * (lq - l50))
+        return np.maximum.accumulate(scaled)
     q50 = qv[_MEDIAN_IDX]
     if is_log or q50 <= 0 or np.any(qv <= 0):
         return np.maximum.accumulate(q50 + scale * (qv - q50))
@@ -141,6 +155,7 @@ def sample_correlated_quantiles(
     scale: float = 1.0,
     log_heads: Iterable[str] = (),
     bounds: Optional[Mapping[str, Tuple[Optional[float], Optional[float]]]] = None,
+    logit_heads: Optional[Mapping[str, Tuple[float, float]]] = None,
 ) -> Dict[str, np.ndarray]:
     """Draw correlated parameter samples from a compound's 11-point marginal quantiles.
 
@@ -153,6 +168,9 @@ def sample_correlated_quantiles(
         scale (float): Parameter-space conformal stretch around each head's median. Defaults to 1.0.
         log_heads (Iterable[str]): Heads stored on a log scale (scaled additively).
         bounds (Mapping, optional): Optional ``{head: (lo, hi)}`` physical clipping bounds.
+        logit_heads (Mapping, optional): Optional ``{head: (lo, hi)}`` bounded heads scaled in
+            logit space (e.g. ``{"f_percent": (0.0, 100.0)}``) so conformal stretching does not
+            collapse the lower tail into zero.
 
     Returns:
         Dict[str, np.ndarray]: ``{head: np.ndarray of shape (n_samples,)}``.
@@ -164,9 +182,12 @@ def sample_correlated_quantiles(
 
     log_set = set(log_heads)
     bounds = bounds or {}
+    logit_heads = logit_heads or {}
     draws: Dict[str, np.ndarray] = {}
     for j, h in enumerate(heads):
-        qv = _scale_quantiles(read_quantile_vector(row, h), scale, is_log=(h in log_set))
+        qv = _scale_quantiles(
+            read_quantile_vector(row, h), scale, is_log=(h in log_set), logit_bounds=logit_heads.get(h)
+        )
         vals = np.interp(u[:, j], QUANTILE_PROBS, qv)
         if h in bounds:
             lo, hi = bounds[h]
@@ -189,6 +210,7 @@ def propagate_function_uq(
     n_samples: int = 400,
     seed: int = 42,
     bounds: Optional[Mapping[str, Tuple[Optional[float], Optional[float]]]] = None,
+    logit_heads: Optional[Mapping[str, Tuple[float, float]]] = None,
     pos_floor: Optional[float] = 1e-12,
 ) -> Dict[str, np.ndarray]:
     """Propagate correlated head quantiles through an arbitrary nonlinear forward model.
@@ -208,7 +230,15 @@ def propagate_function_uq(
         pt = np.asarray(eval_fn(pt_inputs), dtype=float)[0]
 
     draws = sample_correlated_quantiles(
-        row, heads, corr, n_samples=n_samples, seed=seed, scale=scale, log_heads=log_heads, bounds=bounds
+        row,
+        heads,
+        corr,
+        n_samples=n_samples,
+        seed=seed,
+        scale=scale,
+        log_heads=log_heads,
+        bounds=bounds,
+        logit_heads=logit_heads,
     )
     samples = np.asarray(eval_fn(draws), dtype=float)
     if pos_floor is not None:
@@ -264,6 +294,7 @@ class ConformalBandCalibrator:
     scale_80: float = 1.0
     log_heads: Tuple[str, ...] = ()
     bounds: Dict[str, Tuple[Optional[float], Optional[float]]] = field(default_factory=dict)
+    logit_heads: Dict[str, Tuple[float, float]] = field(default_factory=dict)
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def predict_band(
@@ -285,6 +316,7 @@ class ConformalBandCalibrator:
             n_samples=n_samples,
             seed=seed,
             bounds=self.bounds,
+            logit_heads=self.logit_heads,
             pos_floor=pos_floor,
         )
         if abs(self.scale_50 - self.scale_80) < 1e-3:
@@ -301,6 +333,7 @@ class ConformalBandCalibrator:
                 n_samples=n_samples,
                 seed=seed,
                 bounds=self.bounds,
+                logit_heads=self.logit_heads,
                 pos_floor=pos_floor,
             )
         return {
@@ -321,6 +354,7 @@ class ConformalBandCalibrator:
             "scale_80": float(self.scale_80),
             "log_heads": list(self.log_heads),
             "bounds": {k: list(v) for k, v in self.bounds.items()},
+            "logit_heads": {k: list(v) for k, v in self.logit_heads.items()},
             "metadata": dict(self.metadata),
         }
 
@@ -328,12 +362,298 @@ class ConformalBandCalibrator:
     def from_dict(cls, payload: Mapping[str, Any]) -> "ConformalBandCalibrator":
         """Restore from a dictionary produced by ``to_dict()``."""
         raw_bounds = payload.get("bounds", {})
+        raw_logit = payload.get("logit_heads", {})
         return cls(
             heads=tuple(payload["heads"]),
             corr=np.asarray(payload["corr"], dtype=float),
-            scale_50=float(payload["scale_50"]),
-            scale_80=float(payload["scale_80"]),
+            scale_50=float(payload.get("scale_50", 1.0)),
+            scale_80=float(payload.get("scale_80", 1.0)),
             log_heads=tuple(payload.get("log_heads", ())),
             bounds={k: (v[0], v[1]) for k, v in raw_bounds.items()},
+            logit_heads={k: (float(v[0]), float(v[1])) for k, v in raw_logit.items()},
             metadata=dict(payload.get("metadata", {})),
         )
+
+
+def _band_bounds(band: Mapping[str, np.ndarray], level: str) -> Tuple[np.ndarray, np.ndarray]:
+    """Read lower/upper arrays for ``level`` ('50' or '80') from either raw or calibrated band dicts."""
+    if f"cal_lo_{level}" in band and f"cal_hi_{level}" in band:
+        return np.asarray(band[f"cal_lo_{level}"], dtype=float), np.asarray(band[f"cal_hi_{level}"], dtype=float)
+    return np.asarray(band[f"lo_{level}"], dtype=float), np.asarray(band[f"hi_{level}"], dtype=float)
+
+
+def summarize_band_uq(
+    band: Mapping[str, np.ndarray],
+    floor_fraction: float = 0.01,
+    pos_floor: float = 1e-12,
+) -> Dict[str, float]:
+    """Compute leak-free inference-time UQ width over a curve's active predicted window.
+
+    Evaluates band half-width strictly where ``pt >= floor_fraction * max(pt)`` so vanishing
+    tails clipped to a quantitation floor never masquerade as narrow (``1.0x``) uncertainty.
+
+    Args:
+        band (Mapping): Output of :func:`propagate_function_uq` or
+            :meth:`ConformalBandCalibrator.predict_band`.
+        floor_fraction (float): Active window threshold as a fraction of predicted peak.
+            Defaults to 0.01 (1% of peak).
+        pos_floor (float): Absolute positive floor for log10 safety. Defaults to 1e-12.
+
+    Returns:
+        Dict[str, float]: ``log10_half_width_80``, ``fold_half_width_80``, ``log10_half_width_50``,
+        ``fold_half_width_50``, ``active_fraction``, and ``peak``.
+    """
+    pt = np.atleast_1d(np.asarray(band["pt"], dtype=float))
+    peak = float(np.max(pt))
+    pred_floor = max(pos_floor, floor_fraction * peak)
+    active = pt >= pred_floor
+    if not np.any(active):
+        active = np.ones_like(pt, dtype=bool)
+
+    lo80, hi80 = _band_bounds(band, "80")
+    lo80, hi80 = np.atleast_1d(lo80), np.atleast_1d(hi80)
+    hw80 = float(np.median(0.5 * (np.log10(np.maximum(hi80[active], pred_floor)) - np.log10(np.maximum(lo80[active], pred_floor)))))
+
+    out: Dict[str, float] = {
+        "log10_half_width_80": hw80,
+        "fold_half_width_80": float(10.0**hw80),
+        "active_fraction": float(np.mean(active)),
+        "peak": peak,
+    }
+    if ("cal_lo_50" in band and "cal_hi_50" in band) or ("lo_50" in band and "hi_50" in band):
+        lo50, hi50 = _band_bounds(band, "50")
+        lo50, hi50 = np.atleast_1d(lo50), np.atleast_1d(hi50)
+        hw50 = float(
+            np.median(0.5 * (np.log10(np.maximum(hi50[active], pred_floor)) - np.log10(np.maximum(lo50[active], pred_floor))))
+        )
+        out["log10_half_width_50"] = hw50
+        out["fold_half_width_50"] = float(10.0**hw50)
+    return out
+
+
+def blend_panel_bands(
+    bands: Mapping[str, Mapping[str, np.ndarray]],
+    prior_weights: Optional[Mapping[str, float]] = None,
+    floor_fraction: float = 0.01,
+    pos_floor: float = 1e-12,
+    min_hw: float = 1e-2,
+) -> Dict[str, Any]:
+    """Blend multiple panel band predictions via inverse-variance weighting in log10 space.
+
+    Combines within-panel uncertainty and between-panel disagreement via the law of total
+    variance: when panels agree with tight bands, the blended band sharpens; when panels
+    disagree, the blended band automatically widens and surfaces ``fold_disagreement``.
+
+    Args:
+        bands (Mapping[str, Mapping]): ``{method_name: band_dict}`` evaluated on the same grid.
+        prior_weights (Mapping[str, float], optional): Optional relative prior weight per method
+            (e.g., ``{"m1": 1.0, "m2a": 0.5, "m2b": 0.5}`` to weight Method 1 and Method 2 equally).
+        floor_fraction (float): Active window threshold for width/disagreement summaries.
+        pos_floor (float): Positive floor for log10 stability.
+        min_hw (float): Minimum log10 half-width when computing inverse-variance weights.
+
+    Returns:
+        Dict[str, Any]: Blended ``pt``, ``lo_50``, ``hi_50``, ``lo_80``, ``hi_80`` arrays, plus
+        ``weights``, ``log10_within_hw80``, ``log10_disagreement``, ``log10_total_hw80``,
+        ``fold_disagreement``, and ``fold_total_hw80``.
+    """
+    if not bands:
+        raise ValueError("`bands` must contain at least one method.")
+
+    names = list(bands.keys())
+    prior = prior_weights or {}
+    summaries = {m: summarize_band_uq(bands[m], floor_fraction=floor_fraction, pos_floor=pos_floor) for m in names}
+
+    raw_w = np.array(
+        [float(prior.get(m, 1.0)) / max(summaries[m]["log10_half_width_80"], min_hw) ** 2 for m in names],
+        dtype=float,
+    )
+    w = raw_w / raw_w.sum()
+
+    pts = np.array([np.log10(np.maximum(np.atleast_1d(np.asarray(bands[m]["pt"], dtype=float)), pos_floor)) for m in names])
+    log_pt = np.average(pts, axis=0, weights=w)
+    pt = 10.0**log_pt
+
+    # Pointwise between-method variance in log10 space
+    between_var_t = np.average((pts - log_pt[None, :]) ** 2, axis=0, weights=w)
+
+    def _combine_level(level: str) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        hws = []
+        for m in names:
+            lo, hi = _band_bounds(bands[m], level)
+            lo = np.maximum(np.atleast_1d(lo), pos_floor)
+            hi = np.maximum(np.atleast_1d(hi), pos_floor)
+            hws.append(0.5 * (np.log10(hi) - np.log10(lo)))
+        within_var_t = np.average(np.square(np.array(hws)), axis=0, weights=w)
+        total_hw_t = np.sqrt(within_var_t + between_var_t)
+        return 10.0 ** (log_pt - total_hw_t), 10.0 ** (log_pt + total_hw_t), total_hw_t
+
+    lo80, hi80, hw80_t = _combine_level("80")
+    lo50, hi50, _ = _combine_level("50")
+
+    pred_floor = max(pos_floor, floor_fraction * float(np.max(pt)))
+    active = pt >= pred_floor
+    if not np.any(active):
+        active = np.ones_like(pt, dtype=bool)
+
+    within_var = float(sum(wi * (summaries[m]["log10_half_width_80"] ** 2) for wi, m in zip(w, names)))
+    disagree_var = float(np.mean(between_var_t[active]))
+    total_hw = float(np.sqrt(within_var + disagree_var))
+    disagree_hw = float(np.sqrt(disagree_var))
+
+    return {
+        "pt": pt,
+        "lo_50": lo50,
+        "hi_50": hi50,
+        "lo_80": lo80,
+        "hi_80": hi80,
+        "weights": {m: float(wi) for m, wi in zip(names, w)},
+        "log10_within_hw80": float(np.sqrt(within_var)),
+        "log10_disagreement": disagree_hw,
+        "log10_total_hw80": total_hw,
+        "fold_disagreement": float(10.0**disagree_hw),
+        "fold_total_hw80": float(10.0**total_hw),
+    }
+
+
+def assign_confidence_tiers(
+    uq_scores: pd.Series,
+    thresholds: Optional[Tuple[float, float]] = None,
+    quantiles: Tuple[float, float] = (0.40, 0.75),
+    hard_fail: Optional[pd.Series] = None,
+) -> pd.Series:
+    """Map scalar uncertainty scores (lower = more confident) to ``high`` / ``medium`` / ``low`` tiers.
+
+    Args:
+        uq_scores (pd.Series): Uncertainty score per compound/curve (e.g., ``fold_total_hw80``
+            or ``log10_total_hw80``). NaN values receive ``low``.
+        thresholds (tuple of float, optional): Explicit ``(high_max, medium_max)`` cutoffs.
+            When omitted, derived from ``quantiles`` of the non-NaN ``uq_scores``.
+        quantiles (tuple of float): ``(q_high, q_medium)`` quantile cutoffs used when
+            ``thresholds`` is None. Defaults to ``(0.40, 0.75)`` (top 40% high, next 35% medium).
+        hard_fail (pd.Series, optional): Boolean mask of physical plausibility violations
+            (e.g., from ``pk_utils.plausibility_flags``); any True entry is forced to ``low``.
+
+    Returns:
+        pd.Series: String series of ``"high"``, ``"medium"``, ``"low"`` indexed like ``uq_scores``.
+    """
+    scores = pd.Series(uq_scores, dtype=float)
+    valid = scores.dropna()
+    if thresholds is None:
+        if valid.empty:
+            hi_cut, med_cut = np.nan, np.nan
+        else:
+            hi_cut = float(np.quantile(valid, quantiles[0]))
+            med_cut = float(np.quantile(valid, quantiles[1]))
+    else:
+        hi_cut, med_cut = float(thresholds[0]), float(thresholds[1])
+
+    tiers = pd.Series("low", index=scores.index, dtype=object)
+    tiers[scores <= med_cut] = "medium"
+    tiers[scores <= hi_cut] = "high"
+    tiers[scores.isna()] = "low"
+    if hard_fail is not None:
+        fail_mask = pd.Series(hard_fail, index=scores.index).fillna(False).astype(bool)
+        tiers[fail_mask] = "low"
+    return tiers
+
+
+def evaluate_selective_uq(
+    fold_errors: pd.Series,
+    uq_scores: pd.Series,
+    coverages: Sequence[float] = (0.15, 0.25, 0.40, 0.60, 0.80, 1.00),
+) -> pd.DataFrame:
+    """Evaluate selective-prediction ("risk-coverage") accuracy ordered by UQ confidence.
+
+    Sorts rows from lowest to highest ``uq_scores`` and computes accuracy metrics at each
+    coverage slice so you can verify that high-confidence predictions actually have lower error.
+
+    Args:
+        fold_errors (pd.Series): Observed fold error (>= 1.0) per curve/compound.
+        uq_scores (pd.Series): Predicted uncertainty score (lower = higher confidence).
+        coverages (Sequence[float]): Fractions in ``(0, 1]`` to evaluate.
+
+    Returns:
+        pd.DataFrame: Columns ``coverage``, ``n``, ``max_uq``, ``median_fe``, ``gmfe``,
+        ``pct_within_2x``, ``pct_within_3x``. Spearman rank correlation between ``uq_scores``
+        and ``fold_errors`` is stored in ``result.attrs["spearman_rho"]``.
+    """
+    df = pd.DataFrame({"fe": np.asarray(fold_errors, dtype=float), "uq": np.asarray(uq_scores, dtype=float)}).dropna()
+    df = df[df["fe"] > 0].sort_values("uq").reset_index(drop=True)
+    rho = float(df["uq"].corr(df["fe"], method="spearman")) if len(df) >= 3 else float("nan")
+
+    rows = []
+    for frac in coverages:
+        n = max(1, int(round(len(df) * frac))) if len(df) else 0
+        sub = df.iloc[:n]
+        if sub.empty:
+            rows.append(
+                {
+                    "coverage": float(frac),
+                    "n": 0,
+                    "max_uq": np.nan,
+                    "median_fe": np.nan,
+                    "gmfe": np.nan,
+                    "pct_within_2x": np.nan,
+                    "pct_within_3x": np.nan,
+                }
+            )
+            continue
+        rows.append(
+            {
+                "coverage": float(frac),
+                "n": int(n),
+                "max_uq": float(sub["uq"].iloc[-1]),
+                "median_fe": float(sub["fe"].median()),
+                "gmfe": float(10.0 ** np.mean(np.log10(sub["fe"]))),
+                "pct_within_2x": float((sub["fe"] <= 2.0).mean() * 100.0),
+                "pct_within_3x": float((sub["fe"] <= 3.0).mean() * 100.0),
+            }
+        )
+    out = pd.DataFrame(rows)
+    out.attrs["spearman_rho"] = rho
+    return out
+
+
+def fit_conformal_calibrator(
+    oof_df: pd.DataFrame,
+    heads: Sequence[str],
+    coverage_fn_factory: Callable[[np.ndarray, str], Callable[[float], float]],
+    log_heads: Iterable[str] = (),
+    bounds: Optional[Mapping[str, Tuple[Optional[float], Optional[float]]]] = None,
+    logit_heads: Optional[Mapping[str, Tuple[float, float]]] = None,
+    scale_range: Tuple[float, float] = (0.35, 2.5),
+    n_iter: int = 8,
+    metadata: Optional[Mapping[str, Any]] = None,
+) -> ConformalBandCalibrator:
+    """Fit a :class:`ConformalBandCalibrator` (residual copula + 50%/80% parameter scales).
+
+    Args:
+        oof_df (pd.DataFrame): Out-of-fold predictions with ``<head>_obs`` and ``<head>_prediction``.
+        heads (Sequence[str]): Ordered head names.
+        coverage_fn_factory (Callable): ``factory(corr, band) -> coverage_fn(scale)`` returning
+            empirical coverage in ``[0, 1]`` for ``band`` in ``("50", "80")``.
+        log_heads (Iterable[str]): Heads stored on a log scale.
+        bounds (Mapping, optional): Physical clipping bounds per head.
+        logit_heads (Mapping, optional): Bounded heads scaled in logit space.
+        scale_range (tuple): ``(lo, hi)`` bisection bracket for parameter-space scales.
+        n_iter (int): Bisection iterations per band level. Defaults to 8.
+        metadata (Mapping, optional): Extra metadata stored on the calibrator.
+
+    Returns:
+        ConformalBandCalibrator: Fitted, JSON-serializable calibrator ready for inference.
+    """
+    log_tuple = tuple(log_heads)
+    corr = fit_residual_copula(oof_df, heads, log_heads=log_tuple)
+    s50 = fit_parameter_scale(coverage_fn_factory(corr, "50"), target=0.50, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter)
+    s80 = fit_parameter_scale(coverage_fn_factory(corr, "80"), target=0.80, lo=scale_range[0], hi=scale_range[1], n_iter=n_iter)
+    return ConformalBandCalibrator(
+        heads=tuple(heads),
+        corr=corr,
+        scale_50=s50,
+        scale_80=s80,
+        log_heads=log_tuple,
+        bounds=dict(bounds or {}),
+        logit_heads=dict(logit_heads or {}),
+        metadata=dict(metadata or {}),
+    )

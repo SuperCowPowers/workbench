@@ -9,10 +9,15 @@ from workbench.utils.panel_uq import (
     QUANTILE_NAMES,
     QUANTILE_PROBS,
     ConformalBandCalibrator,
+    assign_confidence_tiers,
+    blend_panel_bands,
+    evaluate_selective_uq,
+    fit_conformal_calibrator,
     fit_parameter_scale,
     fit_residual_copula,
     propagate_function_uq,
     sample_correlated_quantiles,
+    summarize_band_uq,
 )
 from workbench.utils.pk_utils import CL_TO_L_PER_H, DEFAULT_KA, bateman_concentration, bateman_from_exposure
 
@@ -144,3 +149,97 @@ def test_propagate_exposure_and_conformal_roundtrip():
     assert np.allclose(restored.corr, cal.corr)
     assert restored.scale_80 == pytest.approx(1.25)
     assert restored.metadata["panel"] == "demo"
+
+
+def test_logit_head_scaling_prevents_lower_tail_collapse():
+    """Bounded percentage heads stretched in logit space stay strictly inside (0, 100)."""
+    row = _make_quantile_row({"f_pct": 50.0}, {"f_pct": 30.0}, suffix="_pred")
+    draws_lin = sample_correlated_quantiles(row, ["f_pct"], np.eye(1), n_samples=2000, seed=0, scale=1.8)
+    draws_logit = sample_correlated_quantiles(
+        row, ["f_pct"], np.eye(1), n_samples=2000, seed=0, scale=1.8, logit_heads={"f_pct": (0.0, 100.0)}
+    )
+    # Linear stretching crashes below 0 and above 100; logit stretching stays strictly inside (0, 100)
+    assert draws_lin["f_pct"].min() < 0.0
+    assert draws_lin["f_pct"].max() > 100.0
+    assert draws_logit["f_pct"].min() > 0.0
+    assert draws_logit["f_pct"].max() < 100.0
+
+    # Roundtrip serialization of logit_heads
+    cal = ConformalBandCalibrator(heads=("f_pct",), corr=np.eye(1), logit_heads={"f_pct": (0.0, 100.0)})
+    restored = ConformalBandCalibrator.from_dict(cal.to_dict())
+    assert restored.logit_heads == {"f_pct": (0.0, 100.0)}
+
+
+def test_summarize_band_uq_ignores_vanishing_tail():
+    """Active-window UQ width ignores vanishing tails clipped to floor (no fake 1.0x confidence)."""
+    # Peak at 1000 with +/-3x band on first 3 points, then 17 points deep below 1% floor
+    pt = np.array([1000.0, 500.0, 100.0] + [1e-6] * 17)
+    lo80 = np.array([1000.0 / 3, 500.0 / 3, 100.0 / 3] + [1e-6] * 17)
+    hi80 = np.array([1000.0 * 3, 500.0 * 3, 100.0 * 3] + [1e-6] * 17)
+    summary = summarize_band_uq({"pt": pt, "cal_lo_80": lo80, "cal_hi_80": hi80, "cal_lo_50": lo80, "cal_hi_50": hi80})
+    assert summary["fold_half_width_80"] == pytest.approx(3.0, rel=1e-3)
+    assert summary["active_fraction"] == pytest.approx(3.0 / 20.0)
+
+
+def test_blend_panel_bands_weights_sharper_panel_and_tracks_disagreement():
+    """Inverse-variance blending leans on the tighter panel and widens when panels disagree."""
+    t_len = 10
+    pt_a = np.full(t_len, 100.0)
+    pt_b = np.full(t_len, 400.0)  # 4x disagreement
+    band_a = {"pt": pt_a, "lo_50": pt_a / 1.5, "hi_50": pt_a * 1.5, "lo_80": pt_a / 2.0, "hi_80": pt_a * 2.0}
+    band_b = {"pt": pt_b, "lo_50": pt_b / 3.0, "hi_50": pt_b * 3.0, "lo_80": pt_b / 6.0, "hi_80": pt_b * 6.0}
+
+    blended = blend_panel_bands({"m1": band_b, "m2": band_a})
+    # Sharper panel (m2) gets higher weight, so blended point is closer to 100 than 400
+    assert blended["weights"]["m2"] > blended["weights"]["m1"]
+    assert blended["pt"][0] < 200.0
+    assert blended["fold_disagreement"] > 1.2
+    assert blended["fold_total_hw80"] > blended["log10_within_hw80"]
+    assert np.all(blended["lo_80"] <= blended["lo_50"])
+    assert np.all(blended["hi_50"] <= blended["hi_80"])
+
+    # When two identical bands are blended, disagreement is 1.0x
+    same = blend_panel_bands({"a": band_a, "b": band_a})
+    assert same["fold_disagreement"] == pytest.approx(1.0, abs=1e-6)
+    assert same["weights"]["a"] == pytest.approx(0.5)
+
+
+def test_assign_confidence_tiers_and_selective_uq():
+    """Confidence tiering respects thresholds, quantiles, and hard_fail; selective UQ tracks error drop."""
+    scores = pd.Series([1.5, 2.0, 3.0, 5.0, 8.0, 12.0], index=list("abcdef"))
+    hard_fail = pd.Series([True, False, False, False, False, False], index=scores.index)
+
+    tiers = assign_confidence_tiers(scores, thresholds=(2.5, 6.0), hard_fail=hard_fail)
+    # Row 'a' has low UQ (1.5) but hard_fail=True -> forced to 'low'
+    assert tiers["a"] == "low"
+    assert tiers["b"] == "high"
+    assert tiers["c"] == "medium"
+    assert tiers["d"] == "medium"
+    assert tiers["e"] == "low"
+
+    # Quantile-based tiering
+    q_tiers = assign_confidence_tiers(scores, quantiles=(0.35, 0.70))
+    assert set(q_tiers) == {"high", "medium", "low"}
+
+    # Selective UQ evaluation on monotone error vs UQ
+    fe = pd.Series([1.1, 1.3, 1.8, 2.5, 4.0, 6.0])
+    sel = evaluate_selective_uq(fe, scores, coverages=(0.33, 0.67, 1.0))
+    assert sel["gmfe"].iloc[0] < sel["gmfe"].iloc[-1]
+    assert sel["pct_within_2x"].iloc[0] > sel["pct_within_2x"].iloc[-1]
+    assert sel.attrs["spearman_rho"] == pytest.approx(1.0)
+
+
+def test_fit_conformal_calibrator():
+    """fit_conformal_calibrator combines copula fitting and 50%/80% bisection cleanly."""
+    rng = np.random.default_rng(1)
+    n = 40
+    oof = pd.DataFrame({"a_obs": np.zeros(n), "a_prediction": rng.normal(size=n), "b_obs": np.zeros(n), "b_prediction": rng.normal(size=n)})
+
+    def factory(_corr, band):
+        slope = 0.5 if band == "50" else 0.4
+        return lambda s: min(1.0, slope * s)
+
+    cal = fit_conformal_calibrator(oof, ["a", "b"], factory, log_heads=("a",), metadata={"panel": "test"})
+    assert cal.scale_50 == pytest.approx(1.0, abs=0.03)
+    assert cal.scale_80 == pytest.approx(2.0, abs=0.03)
+    assert cal.metadata["panel"] == "test"

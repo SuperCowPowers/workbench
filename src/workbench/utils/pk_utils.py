@@ -70,6 +70,14 @@ NCA_PARAM_COLUMNS = [
     "f_percent",
 ]
 
+MULTI_DOSE_COLUMNS = [
+    "num_doses",
+    "is_multi_dose",
+    "max_rebound_ratio",
+    "first_redose_h",
+    "dose_interval_h",
+]
+
 
 def bateman_concentration(t, f_dose, volume, ke, ka):
     """Bateman one-compartment oral profile, mass units per volume unit. Broadcasts over all arguments."""
@@ -514,3 +522,146 @@ def nca_parameters(
     paired = arms[keys].reset_index().merge(reference, on=keys, how="left").set_index(summary.index.name or "index")
     params["f_percent"] = (100.0 * dose_normalized / paired["iv_reference"]).where(~iv)
     return params
+
+
+def _detect_multi_dose_curve(
+    t: np.ndarray,
+    c: np.ndarray,
+    blq: np.ndarray,
+    min_drop_fraction: float,
+    min_rebound_ratio: float,
+    min_dose_interval_h: float,
+    min_peak_fraction: float,
+) -> dict:
+    """Detect repeat-dosing rebounds on one sorted, non-missing concentration-time curve."""
+    quant_idx = np.flatnonzero(~blq)
+    if len(quant_idx) == 0:
+        return {
+            "num_doses": 0,
+            "is_multi_dose": False,
+            "max_rebound_ratio": np.nan,
+            "first_redose_h": np.nan,
+            "dose_interval_h": np.nan,
+        }
+
+    # Trim leading/trailing BLQ so only quantifiable samples and embedded BLQ troughs remain
+    sl = slice(quant_idx[0], quant_idx[-1] + 1)
+    t, c, blq = t[sl], np.where(blq[sl], 0.0, c[sl]), blq[sl]
+
+    first_peak = float(c[0])
+    cur_peak = float(c[0])
+    cur_trough = float(c[0])
+    cur_trough_t = float(t[0])
+    last_dose_t = 0.0
+    dropped = False
+    rebound_times = []
+    max_ratio = 1.0
+
+    for i in range(1, len(c)):
+        ci, ti = float(c[i]), float(t[i])
+        if blq[i]:
+            # Embedded BLQ after a peak is a complete trough (concentration dropped below LLOQ)
+            cur_trough = 0.0
+            cur_trough_t = ti
+            dropped = True
+            continue
+
+        if not dropped and ci >= cur_peak:
+            cur_peak = ci
+            if not rebound_times:
+                first_peak = max(first_peak, ci)
+            cur_trough = ci
+            cur_trough_t = ti
+            continue
+
+        if ci <= cur_trough:
+            cur_trough = ci
+            cur_trough_t = ti
+            if cur_trough <= (1.0 - min_drop_fraction) * cur_peak:
+                dropped = True
+            continue
+
+        if dropped:
+            ratio = np.inf if cur_trough == 0.0 else ci / cur_trough
+            far_enough = (cur_trough_t - last_dose_t) >= min_dose_interval_h
+            tall_enough = ci >= min_peak_fraction * first_peak
+            if ratio >= min_rebound_ratio and far_enough and tall_enough:
+                rebound_times.append(cur_trough_t)
+                if np.isfinite(ratio):
+                    max_ratio = max(max_ratio, ratio)
+                else:
+                    max_ratio = np.inf
+                last_dose_t = cur_trough_t
+                cur_peak = ci
+                cur_trough = ci
+                cur_trough_t = ti
+                dropped = False
+
+    num_doses = 1 + len(rebound_times)
+    dose_starts = [0.0] + rebound_times
+    intervals = np.diff(dose_starts) if rebound_times else np.array([])
+    return {
+        "num_doses": num_doses,
+        "is_multi_dose": num_doses > 1,
+        "max_rebound_ratio": float(max_ratio),
+        "first_redose_h": float(rebound_times[0]) if rebound_times else np.nan,
+        "dose_interval_h": float(np.median(intervals)) if len(intervals) else np.nan,
+    }
+
+
+def detect_multi_dose(
+    curves: pd.DataFrame,
+    curve: str = "curve_id",
+    time: str = "time_h",
+    conc: str = "conc",
+    blq: str = "blq",
+    min_drop_fraction: float = 0.35,
+    min_rebound_ratio: float = 2.0,
+    min_dose_interval_h: float = 2.0,
+    min_peak_fraction: float = 0.05,
+) -> pd.DataFrame:
+    """Detect multi-dose (e.g. BID/TID/QD) concentration-time curves from repeat concentration spikes.
+
+    Scans each curve chronologically for a new dose signature: concentration declines by at least
+    ``min_drop_fraction`` from the active peak to a trough (or embedded BLQ), then rebounds by at
+    least ``min_rebound_ratio`` to a peak >= ``min_peak_fraction`` of the first dose's peak, at
+    least ``min_dose_interval_h`` after the previous dose start. The time and height guards filter
+    out early absorption wiggles and late-time LLOQ noise.
+
+    Args:
+        curves (pd.DataFrame): One row per sample, same layout as :func:`nca`.
+        curve (str): Column identifying the curve. Defaults to "curve_id".
+        time (str): Sample time column (hours). Defaults to "time_h".
+        conc (str): Concentration column. Defaults to "conc".
+        blq (str): Boolean below-quantitation column, or None for none. Defaults to "blq".
+        min_drop_fraction (float): Minimum fractional drop from peak before a trough counts.
+            Defaults to 0.35 (concentration dropped >= 35%).
+        min_rebound_ratio (float): Minimum peak/trough jump to call a redose. Defaults to 2.0.
+        min_dose_interval_h (float): Minimum hours between dose starts. Defaults to 2.0.
+        min_peak_fraction (float): Minimum rebound peak as a fraction of the first dose's peak,
+            filtering LLOQ-floor tail noise. Defaults to 0.05.
+
+    Returns:
+        pd.DataFrame: MULTI_DOSE_COLUMNS (``num_doses``, ``is_multi_dose``, ``max_rebound_ratio``,
+        ``first_redose_h``, ``dose_interval_h``), indexed by ``curve``.
+    """
+    curves = curves.dropna(subset=[time]).sort_values(time)
+    rows = {}
+    for curve_id, group in curves.groupby(curve, sort=True):
+        c = group[conc].to_numpy(float, na_value=np.nan)
+        flagged = group[blq].fillna(False).to_numpy(bool) if blq and blq in group.columns else np.zeros(len(group), dtype=bool)
+        measured = flagged | ~np.isnan(c)
+        below = (flagged | (np.nan_to_num(c) <= 0))[measured]
+        rows[curve_id] = _detect_multi_dose_curve(
+            group[time].to_numpy(float)[measured],
+            c[measured],
+            below,
+            min_drop_fraction=min_drop_fraction,
+            min_rebound_ratio=min_rebound_ratio,
+            min_dose_interval_h=min_dose_interval_h,
+            min_peak_fraction=min_peak_fraction,
+        )
+    out = pd.DataFrame.from_dict(rows, orient="index", columns=MULTI_DOSE_COLUMNS).rename_axis(curve)
+    out["num_doses"] = out["num_doses"].astype(int)
+    out["is_multi_dose"] = out["is_multi_dose"].astype(bool)
+    return out
