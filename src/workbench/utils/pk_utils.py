@@ -98,6 +98,13 @@ SUMMARY_QUALITY_COLUMNS = [
     "quality_score",
 ]
 
+ECCS_COLUMNS = [
+    "ionization_state",
+    "eccs_class",
+    "primary_clearance",
+    "hepatic_metabolism_dominated",
+]
+
 
 def bateman_concentration(t, f_dose, volume, ke, ka):
     """Bateman one-compartment oral profile, mass units per volume unit. Broadcasts over all arguments."""
@@ -877,6 +884,99 @@ def pk_summary_quality(
             "extreme_vss_or_thalf": extreme.astype(bool),
             "high_replicate_spread": rep_spread.astype(bool),
             "quality_score": score.astype(float),
+        },
+        index=idx,
+    )
+
+
+def eccs_class(
+    df: pd.DataFrame,
+    mw_col: str = "mw",
+    papp_col: str = "caco2_pappab",
+    pka_acid_col: str = "pka_a1",
+    pka_base_col: str = "pka_b1",
+    papp_threshold: float = 5.0,
+    mw_threshold: float = 400.0,
+    ph: float = 7.4,
+) -> pd.DataFrame:
+    """Classify compounds by the Extended Clearance Classification System (ECCS; Varma et al. 2015).
+
+    Uses three properties already available in early discovery (molecular weight, membrane
+    permeability, and strongest acidic/basic pKa at physiological pH 7.4) to flag which
+    organ/mechanism dominates drug clearance:
+
+    - **Class 1A** (acid/zwitterion, high perm, MW <= 400): hepatic metabolism.
+    - **Class 1B** (acid/zwitterion, high perm, MW > 400): hepatic uptake transporters (OATP).
+    - **Class 2**  (neutral/base, high perm): hepatic metabolism (highest PK/PBPK predictability
+      in Bassani et al. 2026).
+    - **Class 3A** (acid/zwitterion, low perm, MW <= 400): renal (kidney) clearance.
+    - **Class 3B** (acid/zwitterion, low perm, MW > 400): hepatic uptake or renal clearance.
+    - **Class 4**  (neutral/base, low perm): renal (kidney) clearance.
+
+    Missing ``pka_acid_col`` / ``pka_base_col`` values are treated as non-ionizable for that group.
+    Rows missing ``mw_col`` or ``papp_col`` return ``None`` for ``eccs_class`` and ``False`` for
+    ``hepatic_metabolism_dominated``.
+
+    Args:
+        df (pd.DataFrame): One row per compound.
+        mw_col (str): Molecular weight column (Da / g/mol). Defaults to "mw".
+        papp_col (str): Permeability column (1e-6 cm/s, e.g. Caco-2 Papp A->B). Defaults to "caco2_pappab".
+        pka_acid_col (str): Strongest acidic pKa column. Defaults to "pka_a1".
+        pka_base_col (str): Strongest basic pKa column. Defaults to "pka_b1".
+        papp_threshold (float): High vs low permeability cutoff (1e-6 cm/s). Defaults to 5.0.
+        mw_threshold (float): Low vs high MW cutoff for acids/zwitterions (Da). Defaults to 400.0.
+        ph (float): Physiological pH for ionization state. Defaults to 7.4.
+
+    Returns:
+        pd.DataFrame: ECCS_COLUMNS (``ionization_state``, ``eccs_class``, ``primary_clearance``,
+        ``hepatic_metabolism_dominated``), indexed like ``df``.
+    """
+    idx = df.index
+    mw = pd.to_numeric(df[mw_col], errors="coerce") if mw_col in df.columns else pd.Series(np.nan, index=idx)
+    papp = pd.to_numeric(df[papp_col], errors="coerce") if papp_col in df.columns else pd.Series(np.nan, index=idx)
+    pka_a = pd.to_numeric(df[pka_acid_col], errors="coerce") if pka_acid_col in df.columns else pd.Series(np.nan, index=idx)
+    pka_b = pd.to_numeric(df[pka_base_col], errors="coerce") if pka_base_col in df.columns else pd.Series(np.nan, index=idx)
+
+    is_acidic = pka_a.notna() & (pka_a < ph)
+    is_basic = pka_b.notna() & (pka_b > ph)
+    ionization = np.select(
+        [is_acidic & is_basic, is_acidic, is_basic],
+        ["zwitterion", "acid", "base"],
+        default="neutral",
+    )
+
+    acid_or_zwit = is_acidic
+    valid = mw.notna() & papp.notna()
+    high_perm = papp >= papp_threshold
+    low_mw = mw <= mw_threshold
+
+    cls = np.select(
+        [
+            valid & acid_or_zwit & high_perm & low_mw,
+            valid & acid_or_zwit & high_perm & ~low_mw,
+            valid & ~acid_or_zwit & high_perm,
+            valid & acid_or_zwit & ~high_perm & low_mw,
+            valid & acid_or_zwit & ~high_perm & ~low_mw,
+            valid & ~acid_or_zwit & ~high_perm,
+        ],
+        ["1A", "1B", "2", "3A", "3B", "4"],
+        default=None,
+    )
+    clearance_map = {
+        "1A": "metabolism",
+        "1B": "hepatic_uptake",
+        "2": "metabolism",
+        "3A": "renal",
+        "3B": "hepatic_uptake_or_renal",
+        "4": "renal",
+    }
+    cls_s = pd.Series(cls, index=idx, dtype=object)
+    return pd.DataFrame(
+        {
+            "ionization_state": pd.Series(ionization, index=idx, dtype=object),
+            "eccs_class": cls_s,
+            "primary_clearance": cls_s.map(clearance_map),
+            "hepatic_metabolism_dominated": cls_s.isin(["1A", "2"]).astype(bool),
         },
         index=idx,
     )

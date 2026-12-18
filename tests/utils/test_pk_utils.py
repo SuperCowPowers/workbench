@@ -14,6 +14,7 @@ from workbench.utils.pk_utils import (
     bateman_unit_peak_auc,
     curve_fold_error,
     detect_multi_dose,
+    eccs_class,
     exposure,
     nca,
     nca_parameters,
@@ -378,3 +379,42 @@ def test_pk_summary_quality_flags_plausibility_f_over_100_and_replicate_spread()
     assert bool(q.loc["r3", "high_replicate_spread"]) is True
     assert bool(q.loc["r4", "high_replicate_spread"]) is True
     assert 0.5 <= q.loc["r3", "quality_score"] < 0.85
+
+
+def test_eccs_class_assigns_all_six_classes_and_handles_missing():
+    """eccs_class maps ionization, permeability, and MW into ECCS classes 1A/1B/2/3A/3B/4."""
+    df = pd.DataFrame(
+        {
+            "mw": [320.0, 520.0, 480.0, 300.0, 550.0, 450.0, np.nan],
+            "caco2_pappab": [12.0, 12.0, 10.0, 1.5, 1.5, 2.0, 10.0],
+            "pka_a1": [4.2, 4.5, np.nan, 4.0, 3.8, 10.0, 4.0],
+            "pka_b1": [np.nan, 9.0, 8.8, np.nan, 8.5, np.nan, np.nan],
+        },
+        index=["c1a", "c1b", "c2", "c3a", "c3b", "c4", "missing_mw"],
+    )
+    res = eccs_class(df)
+    assert res.loc["c1a", "ionization_state"] == "acid"
+    assert res.loc["c1a", "eccs_class"] == "1A"
+    assert bool(res.loc["c1a", "hepatic_metabolism_dominated"]) is True
+
+    assert res.loc["c1b", "ionization_state"] == "zwitterion"
+    assert res.loc["c1b", "eccs_class"] == "1B"
+    assert res.loc["c1b", "primary_clearance"] == "hepatic_uptake"
+    assert bool(res.loc["c1b", "hepatic_metabolism_dominated"]) is False
+
+    assert res.loc["c2", "ionization_state"] == "base"
+    assert res.loc["c2", "eccs_class"] == "2"
+    assert bool(res.loc["c2", "hepatic_metabolism_dominated"]) is True
+
+    assert res.loc["c3a", "eccs_class"] == "3A"
+    assert res.loc["c3a", "primary_clearance"] == "renal"
+
+    assert res.loc["c3b", "eccs_class"] == "3B"
+    assert res.loc["c3b", "primary_clearance"] == "hepatic_uptake_or_renal"
+
+    assert res.loc["c4", "ionization_state"] == "neutral"
+    assert res.loc["c4", "eccs_class"] == "4"
+    assert res.loc["c4", "primary_clearance"] == "renal"
+
+    assert res.loc["missing_mw", "eccs_class"] is None
+    assert bool(res.loc["missing_mw", "hepatic_metabolism_dominated"]) is False

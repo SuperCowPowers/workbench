@@ -440,6 +440,43 @@ def curve_confidence(
     return conf
 
 
+def dose_scaled_draws(
+    base_draws: np.ndarray,
+    dose: float,
+    ref_dose: float = 5.0,
+    exponent: float = 0.80,
+    exponent_std: float = 0.15,
+    seed: int = 42,
+) -> np.ndarray:
+    """Scale reference-dose exposure draws to ``dose`` while propagating dose-extrapolation uncertainty.
+
+    At ``dose == ref_dose``, the multiplier is identically ``1.0`` (zero added spread). As ``dose``
+    moves far above or below ``ref_dose`` (e.g. extrapolating from 5 mg/kg to 100-600 mg/kg where
+    solubility limits or clearance saturation can occur), sampling the scaling exponent from
+    ``Normal(exponent, exponent_std)`` widens the log-scale UQ band proportionally to
+    ``exponent_std * |log10(dose / ref_dose)|``.
+
+    Args:
+        base_draws (np.ndarray): 1-D Monte Carlo draws at ``ref_dose`` (e.g. Cmax@5 or AUC@5).
+        dose (float): Target oral dose (mg/kg), > 0.
+        ref_dose (float): Reference dose the model predicts at (mg/kg), > 0. Defaults to 5.0.
+        exponent (float): Nominal power-law dose exponent (e.g. 0.80 for Cmax, 1.0 for AUC).
+        exponent_std (float): Standard deviation on the dose exponent. Defaults to 0.15.
+            Set to 0.0 for deterministic power-law scaling.
+        seed (int): Deterministic RNG seed. Defaults to 42.
+
+    Returns:
+        np.ndarray: Scaled exposure draws with the same shape as ``base_draws``.
+    """
+    arr = np.asarray(base_draws, dtype=float)
+    ratio = float(dose) / float(ref_dose)
+    if exponent_std <= 0.0 or abs(ratio - 1.0) < 1e-12 or arr.size <= 1:
+        return arr * (ratio**exponent)
+    rng = np.random.default_rng(seed)
+    exp_draws = rng.normal(loc=exponent, scale=exponent_std, size=arr.shape)
+    return arr * np.power(ratio, exp_draws)
+
+
 def _band_bounds(band: Mapping[str, np.ndarray], level: str) -> Tuple[np.ndarray, np.ndarray]:
     """Read lower/upper arrays for ``level`` ('50' or '80') from either raw or calibrated band dicts."""
     if f"cal_lo_{level}" in band and f"cal_hi_{level}" in band:

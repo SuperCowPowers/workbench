@@ -12,6 +12,7 @@ from workbench.utils.panel_uq import (
     assign_confidence_tiers,
     blend_panel_bands,
     curve_confidence,
+    dose_scaled_draws,
     evaluate_selective_uq,
     fit_conformal_calibrator,
     fit_parameter_scale,
@@ -323,3 +324,24 @@ def test_calibrator_endpoint_persistence_and_batch_inference():
     bl = predict_blended_uq(rows, {"m2a": restored, "m2b": restored}, {"m2a": factory, "m2b": factory}, n_samples=200, seed=42)
     assert bl.loc["tight", "fold_disagreement"] == pytest.approx(1.0, abs=1e-6)
     assert bl.loc["tight", "confidence"] > bl.loc["wide", "confidence"]
+
+
+def test_dose_scaled_draws_widens_only_when_extrapolating_from_ref_dose():
+    """dose_scaled_draws adds zero spread at ref_dose or on point evaluations, and widens smoothly with |log(dose/ref)|."""
+    base = np.full(1000, 100.0)
+
+    # Exact identity at ref_dose
+    at_ref = dose_scaled_draws(base, dose=5.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15)
+    assert np.allclose(at_ref, base)
+
+    # Deterministic scaling when exponent_std=0 or on length-1 point evaluations
+    det = dose_scaled_draws(base, dose=50.0, ref_dose=5.0, exponent=0.80, exponent_std=0.0)
+    assert np.allclose(det, 100.0 * (10.0**0.80))
+    pt = dose_scaled_draws(np.array([100.0]), dose=50.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15)
+    assert pt[0] == pytest.approx(100.0 * (10.0**0.80))
+
+    # Log10 spread grows monotonically as dose moves away from ref_dose (5 -> 30 -> 300 mg/kg)
+    s_30 = np.std(np.log10(dose_scaled_draws(base, dose=30.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15, seed=7)))
+    s_300 = np.std(np.log10(dose_scaled_draws(base, dose=300.0, ref_dose=5.0, exponent=0.80, exponent_std=0.15, seed=7)))
+    assert 0.0 < s_30 < s_300
+    assert s_300 == pytest.approx(0.15 * np.log10(60.0), rel=0.1)
