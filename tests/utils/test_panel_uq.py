@@ -16,6 +16,8 @@ from workbench.utils.panel_uq import (
     fit_conformal_calibrator,
     fit_parameter_scale,
     fit_residual_copula,
+    predict_blended_uq,
+    predict_panel_uq,
     propagate_function_uq,
     sample_correlated_quantiles,
     summarize_band_uq,
@@ -276,3 +278,48 @@ def test_curve_confidence_monotonic_and_respects_hard_fail():
     band = {"pt": pt, "lo_50": pt / 1.5, "hi_50": pt * 1.5, "lo_80": pt / 5.0, "hi_80": pt * 5.0}
     assert summarize_band_uq(band)["confidence"] == pytest.approx(0.5, rel=1e-3)
     assert blend_panel_bands({"m1": band, "m2": band})["confidence"] == pytest.approx(0.5, rel=1e-3)
+
+
+def test_calibrator_endpoint_persistence_and_batch_inference():
+    """save_to_endpoint/load_from_endpoint roundtrip and batch predict_panel_uq/predict_blended_uq work end-to-end."""
+
+    class _DummyEndpoint:
+        def __init__(self):
+            self._meta = {}
+
+        def upsert_workbench_meta(self, payload):
+            self._meta.update(payload)
+
+        def workbench_meta(self):
+            return dict(self._meta)
+
+    ep = _DummyEndpoint()
+    cal = ConformalBandCalibrator(heads=("cmax", "log_tmax", "log_thalf"), corr=np.eye(3), scale_50=1.0, scale_80=1.15, log_heads=("log_tmax", "log_thalf"))
+    cal.save_to_endpoint(ep)
+    restored = ConformalBandCalibrator.load_from_endpoint(ep)
+    assert restored.scale_80 == pytest.approx(1.15)
+    with pytest.raises(KeyError):
+        ConformalBandCalibrator.load_from_endpoint(ep, key="missing_key")
+
+    rows = pd.DataFrame(
+        [
+            _make_quantile_row({"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6}, {"cmax": 60.0, "log_tmax": 0.1, "log_thalf": 0.1}, suffix="_pred"),
+            _make_quantile_row({"cmax": 500.0, "log_tmax": 0.0, "log_thalf": 0.6}, {"cmax": 250.0, "log_tmax": 0.3, "log_thalf": 0.3}, suffix="_pred"),
+        ],
+        index=["tight", "wide"],
+    )
+    t = np.array([0.5, 1.0, 4.0, 12.0])
+
+    def factory(_row):
+        return lambda d: bateman_from_exposure(
+            t[None, :], (10.0 ** d["log_tmax"])[:, None], (10.0 ** d["log_thalf"])[:, None], cmax=np.maximum(d["cmax"], 1.0)[:, None]
+        )
+
+    out = predict_panel_uq(rows, restored, factory, n_samples=200, seed=42)
+    assert list(out.index) == ["tight", "wide"]
+    assert out.loc["tight", "confidence"] > out.loc["wide", "confidence"]
+    assert 0.0 < out.loc["wide", "confidence"] < out.loc["tight", "confidence"] <= 1.0
+
+    bl = predict_blended_uq(rows, {"m2a": restored, "m2b": restored}, {"m2a": factory, "m2b": factory}, n_samples=200, seed=42)
+    assert bl.loc["tight", "fold_disagreement"] == pytest.approx(1.0, abs=1e-6)
+    assert bl.loc["tight", "confidence"] > bl.loc["wide", "confidence"]

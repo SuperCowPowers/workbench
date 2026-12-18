@@ -374,6 +374,18 @@ class ConformalBandCalibrator:
             metadata=dict(payload.get("metadata", {})),
         )
 
+    def save_to_endpoint(self, endpoint: Any, key: str = "panel_uq_calibrator") -> None:
+        """Persist this calibrator in a Workbench ``Endpoint`` or ``MetaEndpoint``'s metadata."""
+        endpoint.upsert_workbench_meta({key: self.to_dict()})
+
+    @classmethod
+    def load_from_endpoint(cls, endpoint: Any, key: str = "panel_uq_calibrator") -> "ConformalBandCalibrator":
+        """Load a calibrator previously saved with :meth:`save_to_endpoint`."""
+        meta = endpoint.workbench_meta()
+        if key not in meta or not isinstance(meta[key], Mapping):
+            raise KeyError(f"Calibrator key {key!r} not found in endpoint workbench_meta")
+        return cls.from_dict(meta[key])
+
 
 def curve_confidence(
     fold_hw80: Any,
@@ -729,3 +741,95 @@ def fit_conformal_calibrator(
         logit_heads=dict(logit_heads or {}),
         metadata=dict(metadata or {}),
     )
+
+
+def predict_panel_uq(
+    df: pd.DataFrame,
+    calibrator: ConformalBandCalibrator,
+    eval_fn_factory: Callable[[pd.Series], Callable[[Dict[str, np.ndarray]], np.ndarray]],
+    n_samples: int = 400,
+    seed: int = 42,
+    ref_fold: float = 5.0,
+    floor_fraction: float = 0.01,
+    hard_fail: Optional[pd.Series] = None,
+) -> pd.DataFrame:
+    """Run calibrated UQ across a batch DataFrame (e.g. ``MetaEndpoint.inference()`` output).
+
+    Args:
+        df (pd.DataFrame): One row per compound with ``<head>_pred`` (or ``_prediction``) and
+            ``<head>_q_025 .. <head>_q_975`` columns.
+        calibrator (ConformalBandCalibrator): Fitted calibrator (e.g. from ``load_from_endpoint``).
+        eval_fn_factory (Callable): ``factory(row) -> eval_fn(draws)`` returning the forward curve
+            or scalar output for each compound row.
+        n_samples (int): Monte Carlo draws per row. Defaults to 400.
+        seed (int): Deterministic RNG seed. Defaults to 42.
+        ref_fold (float): Reference fold half-width mapped to ``confidence = 0.5``. Defaults to 5.0.
+        floor_fraction (float): Active window threshold for ``summarize_band_uq``. Defaults to 0.01.
+        hard_fail (pd.Series, optional): Boolean mask indexed like ``df``; True forces ``confidence = 0.0``.
+
+    Returns:
+        pd.DataFrame: Indexed like ``df`` with ``pt``, ``cal_lo_50``, ``cal_hi_50``, ``cal_lo_80``,
+        ``cal_hi_80``, ``fold_half_width_80``, and continuous ``0.0-1.0`` ``confidence``.
+    """
+    fail_mask = pd.Series(hard_fail, index=df.index).fillna(False).astype(bool) if hard_fail is not None else None
+    records = []
+    for idx, row in df.iterrows():
+        band = calibrator.predict_band(row, eval_fn_factory(row), n_samples=n_samples, seed=seed)
+        summ = summarize_band_uq(band, floor_fraction=floor_fraction)
+        is_bad = bool(fail_mask.loc[idx]) if fail_mask is not None else False
+        conf = curve_confidence(summ["fold_half_width_80"], ref_fold=ref_fold, hard_fail=is_bad)
+        records.append(
+            {
+                "pt": band["pt"],
+                "cal_lo_50": band["cal_lo_50"],
+                "cal_hi_50": band["cal_hi_50"],
+                "cal_lo_80": band["cal_lo_80"],
+                "cal_hi_80": band["cal_hi_80"],
+                "fold_half_width_80": summ["fold_half_width_80"],
+                "confidence": conf,
+            }
+        )
+    return pd.DataFrame(records, index=df.index)
+
+
+def predict_blended_uq(
+    df: pd.DataFrame,
+    calibrators: Mapping[str, ConformalBandCalibrator],
+    eval_fn_factories: Mapping[str, Callable[[pd.Series], Callable[[Dict[str, np.ndarray]], np.ndarray]]],
+    prior_weights: Optional[Mapping[str, float]] = None,
+    n_samples: int = 400,
+    seed: int = 42,
+    ref_fold: float = 5.0,
+    floor_fraction: float = 0.01,
+    hard_fail: Optional[pd.Series] = None,
+) -> pd.DataFrame:
+    """Run multi-panel blended UQ across a batch DataFrame (e.g. M1 + M2 ``MetaEndpoint`` outputs).
+
+    Returns:
+        pd.DataFrame: Indexed like ``df`` with blended ``pt``, ``lo_50``, ``hi_50``, ``lo_80``,
+        ``hi_80``, ``fold_disagreement``, ``fold_total_hw80``, ``weights``, and ``0.0-1.0`` ``confidence``.
+    """
+    fail_mask = pd.Series(hard_fail, index=df.index).fillna(False).astype(bool) if hard_fail is not None else None
+    records = []
+    for idx, row in df.iterrows():
+        bands = {
+            name: cal.predict_band(row, eval_fn_factories[name](row), n_samples=n_samples, seed=seed)
+            for name, cal in calibrators.items()
+        }
+        blended = blend_panel_bands(bands, prior_weights=prior_weights, floor_fraction=floor_fraction)
+        is_bad = bool(fail_mask.loc[idx]) if fail_mask is not None else False
+        conf = curve_confidence(blended["fold_total_hw80"], ref_fold=ref_fold, hard_fail=is_bad)
+        records.append(
+            {
+                "pt": blended["pt"],
+                "lo_50": blended["lo_50"],
+                "hi_50": blended["hi_50"],
+                "lo_80": blended["lo_80"],
+                "hi_80": blended["hi_80"],
+                "fold_disagreement": blended["fold_disagreement"],
+                "fold_total_hw80": blended["fold_total_hw80"],
+                "weights": blended["weights"],
+                "confidence": conf,
+            }
+        )
+    return pd.DataFrame(records, index=df.index)
