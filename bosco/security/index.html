@@ -464,6 +464,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#gpt-55-and-gpt-63-astra-on-bedrock-runtime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GPT-5.5 and GPT-6.3 Astra on Bedrock Runtime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5778,6 +5789,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#gpt-55-and-gpt-63-astra-on-bedrock-runtime" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GPT-5.5 and GPT-6.3 Astra on Bedrock Runtime
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -5987,7 +6009,7 @@ FeatureSets, reads your actual model predictions, and reasons over your actual
 compounds. That is what makes it useful, and for any organization whose
 chemistry is proprietary it raises a fair question. Not <em>whether</em> that data
 reaches a language model, but <strong>which boundary it crosses to get there</strong>.</p>
-<p>Bosco runs Claude through <strong>Amazon Bedrock</strong>, which keeps that boundary inside
+<p>Bosco runs Claude, GPT-5.5 or GPT-6.3 Astra through <strong>Amazon Bedrock</strong>, which keeps that boundary inside
 AWS: prompts are authenticated by your existing Workbench IAM roles, billed
 through your AWS account, and never leave AWS.</p>
 <div class="admonition note">
@@ -6037,6 +6059,24 @@ Fable, which is not available under <a href="#zero-data-retention">zero data
 retention</a>. Non-Anthropic models (Llama, Mistral,
 Titan) are not supported.</p>
 </div>
+<h3 id="gpt-55-and-gpt-63-astra-on-bedrock-runtime">GPT-5.5 and GPT-6.3 Astra on Bedrock Runtime</h3>
+<p>For Astra, run <code>bedrock_verify openai.gpt-6.3-astra</code> and set <code>BOSCO_MODEL</code> to
+<code>openai.gpt-6.3-astra</code>. Bosco uses the US profile <code>us.openai.gpt-6.3-astra</code>.
+Both models require the same retention checks and model-specific IAM access.</p>
+<p>Set <code>BOSCO_MODEL</code> to <code>openai.gpt-5.5</code> to use the US cross-region profile
+<code>us.openai.gpt-5.5</code>. This requires a US deployment that permits cross-region
+processing. There is no direct OpenAI API path or automatic fallback to Claude.
+The effort setting <code>max</code> maps to <code>xhigh</code>. Start a fresh REPL for a separate conversation.</p>
+<p>Run <code>bedrock_verify openai.gpt-5.5</code> before switching. It checks account retention
+(<code>none</code>), <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/openai-zdr.html">OpenAI ZDR enrollment</a>
+(<code>enabled</code>) and profile status (<code>ACTIVE</code>), then sends a synthetic streaming request.
+Bosco repeats these checks before each GPT request. This checks account settings,
+not local logs, project overrides or Workbench session storage.</p>
+<p>Existing installations need the updated Workbench role policy. Grant
+<code>bedrock:GetAccountDataRetention</code>, <code>bedrock:GetTrustedAccessProgram</code> and
+<code>bedrock:GetInferenceProfile</code> plus model invocation and streaming on the profile
+and its destination foundation models. Deploying these permissions does not enroll
+the account. The verifier never changes retention or enrollment.</p>
 <h3 id="verify">Verify</h3>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>bedrock_verify
 </span></code></pre></div>
