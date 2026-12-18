@@ -18,6 +18,7 @@ from workbench.utils.pk_utils import (
     nca,
     nca_parameters,
     pk_curve_quality,
+    pk_summary_quality,
     plausibility_flags,
     solve_ka_ke,
     unbound_concentration,
@@ -291,6 +292,13 @@ def test_detect_multi_dose_identifies_bid_tid_and_filters_noise():
             _curve("early_dip", [0.25, 0.5, 1.0, 2.0, 4.0, 8.0], [270, 200, 140, 2600, 1500, 180]),
             # Late LLOQ noise bump at 72h (0.02% of first peak < min_peak_fraction) -> still 1 dose
             _curve("lloq_noise", [0.5, 3.0, 12.0, 24.0, 48.0, 72.0], [250_000, 90_000, 2700, 120, 3.0, 45.0]),
+            # LLOQ jitter after embedded BLQ (40 -> 1.8 -> BLQ -> 3.0, < 2x above last quant and < 15% Cmax) -> 1 dose
+            _curve(
+                "blq_jitter",
+                [0.25, 1.0, 4.0, 8.0, 12.0, 24.0],
+                [40.0, 25.0, 1.8, 0.0, 0.0, 3.0],
+                blq=[False, False, False, True, True, False],
+            ),
             # All BLQ -> 0 doses
             _curve("all_blq", [1.0, 2.0, 4.0], [0.0, 0.0, 0.0], blq=[True, True, True]),
         ]
@@ -300,6 +308,7 @@ def test_detect_multi_dose_identifies_bid_tid_and_filters_noise():
     assert res.loc["single", "num_doses"] == 1 and not res.loc["single", "is_multi_dose"]
     assert res.loc["early_dip", "num_doses"] == 1 and not res.loc["early_dip", "is_multi_dose"]
     assert res.loc["lloq_noise", "num_doses"] == 1 and not res.loc["lloq_noise", "is_multi_dose"]
+    assert res.loc["blq_jitter", "num_doses"] == 1 and not res.loc["blq_jitter", "is_multi_dose"]
     assert res.loc["all_blq", "num_doses"] == 0 and not res.loc["all_blq", "is_multi_dose"]
 
     assert res.loc["bid_q8h", "num_doses"] == 2
@@ -342,3 +351,30 @@ def test_pk_curve_quality_scores_clean_noisy_and_multidose_curves():
     assert q.loc["bid", "quality_score"] == 0.0
     assert q.loc["bid", "num_doses"] == 2
     assert q.loc["all_blq", "quality_score"] == 0.0
+
+
+def test_pk_summary_quality_flags_plausibility_f_over_100_and_replicate_spread():
+    """pk_summary_quality scores clean rows 1.0, penalizes F>100% and replicate spread, and zeroes hard violations."""
+    df = pd.DataFrame(
+        {
+            "mol": ["clean", "f_high", "hard_bad", "noisy", "noisy"],
+            "cl_ml_min_kg": [15.0, 20.0, -5.0, 20.0, 20.0],
+            "vss_l_kg": [2.0, 2.0, 2.0, 2.0, 2.0],
+            "f_percent": [40.0, 180.0, 50.0, 30.0, 30.0],
+            "cmax": [500.0, 500.0, 500.0, 100.0, 1000.0],  # 10x replicate spread on 'noisy'
+        },
+        index=["r0", "r1", "r2", "r3", "r4"],
+    )
+    q = pk_summary_quality(df, species="mouse", group_col="mol", target_col="cmax")
+    assert q.loc["r0", "quality_score"] == pytest.approx(1.0)
+    assert not q.loc["r0", "hard_violation"]
+
+    assert bool(q.loc["r1", "f_over_100"]) is True
+    assert 0.2 <= q.loc["r1", "quality_score"] <= 0.55
+
+    assert bool(q.loc["r2", "hard_violation"]) is True
+    assert q.loc["r2", "quality_score"] == 0.0
+
+    assert bool(q.loc["r3", "high_replicate_spread"]) is True
+    assert bool(q.loc["r4", "high_replicate_spread"]) is True
+    assert 0.5 <= q.loc["r3", "quality_score"] < 0.85

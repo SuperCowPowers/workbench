@@ -89,6 +89,15 @@ CURVE_QUALITY_COLUMNS = [
     "quality_score",
 ]
 
+SUMMARY_QUALITY_COLUMNS = [
+    "hard_violation",
+    "f_over_100",
+    "f_above_hepatic_ceiling",
+    "extreme_vss_or_thalf",
+    "high_replicate_spread",
+    "quality_score",
+]
+
 
 def bateman_concentration(t, f_dose, volume, ke, ka):
     """Bateman one-compartment oral profile, mass units per volume unit. Broadcasts over all arguments."""
@@ -562,6 +571,7 @@ def _detect_multi_dose_curve(
     first_peak = float(c[0])
     cur_peak = float(c[0])
     cur_trough = float(c[0])
+    last_quant = float(c[0])
     cur_trough_t = float(t[0])
     last_dose_t = 0.0
     dropped = False
@@ -571,7 +581,7 @@ def _detect_multi_dose_curve(
     for i in range(1, len(c)):
         ci, ti = float(c[i]), float(t[i])
         if blq[i]:
-            # Embedded BLQ after a peak is a complete trough (concentration dropped below LLOQ)
+            # Embedded BLQ after a peak is a trough (concentration dropped below LLOQ)
             cur_trough = 0.0
             cur_trough_t = ti
             dropped = True
@@ -583,30 +593,36 @@ def _detect_multi_dose_curve(
                 first_peak = max(first_peak, ci)
             cur_trough = ci
             cur_trough_t = ti
+            last_quant = ci
             continue
 
         if ci <= cur_trough:
             cur_trough = ci
             cur_trough_t = ti
+            last_quant = ci
             if cur_trough <= (1.0 - min_drop_fraction) * cur_peak:
                 dropped = True
             continue
 
         if dropped:
-            ratio = np.inf if cur_trough == 0.0 else ci / cur_trough
+            if cur_trough == 0.0:
+                # Rebounding from embedded BLQ: guard against LLOQ-floor jitter (e.g. 1.8 -> BLQ -> 3.0)
+                # by requiring either >= min_rebound_ratio over the last quantifiable point or >= 15% of Cmax.
+                blq_clear = (ci >= min_rebound_ratio * last_quant) or (ci >= max(min_peak_fraction, 0.15) * first_peak)
+                ratio = np.inf if blq_clear else 1.0
+            else:
+                ratio = ci / cur_trough
             far_enough = (cur_trough_t - last_dose_t) >= min_dose_interval_h
             tall_enough = ci >= min_peak_fraction * first_peak
             if ratio >= min_rebound_ratio and far_enough and tall_enough:
                 rebound_times.append(cur_trough_t)
-                if np.isfinite(ratio):
-                    max_ratio = max(max_ratio, ratio)
-                else:
-                    max_ratio = np.inf
+                max_ratio = np.inf if not np.isfinite(ratio) else max(max_ratio, ratio)
                 last_dose_t = cur_trough_t
                 cur_peak = ci
                 cur_trough = ci
                 cur_trough_t = ti
                 dropped = False
+        last_quant = ci
 
     num_doses = 1 + len(rebound_times)
     dose_starts = [0.0] + rebound_times
@@ -753,4 +769,114 @@ def pk_curve_quality(
             "quality_score": score.astype(float),
         },
         index=md.index,
+    )
+
+
+def pk_summary_quality(
+    df: pd.DataFrame,
+    species: str = "mouse",
+    group_col: str = None,
+    target_col: str = None,
+    target_is_log: bool = False,
+    max_log10_spread: float = 0.5,
+) -> pd.DataFrame:
+    """Compute row-level PK summary quality flags and a continuous ``0.0`` to ``1.0`` ``quality_score``.
+
+    Gracefully adapts to whichever canonical PK columns are present in ``df``
+    (``cl_ml_min_kg``, ``vss_l_kg``, ``f_percent``, ``fu_percent``, ``cmax``, ``auc``,
+    ``tmax``, ``half_life``), and optionally flags compounds whose replicate measurements
+    disagree by more than ``10 ** max_log10_spread`` (default 3.16x) when ``group_col``
+    and ``target_col`` are supplied.
+
+    Scoring:
+    - Hard physical violations (non-positive CL/F/exposure, Vss < 0.04 L/kg, fu outside (0, 100])
+      force ``quality_score = 0.0``.
+    - Soft flags subtract smoothly from ``1.0``: ``f_over_100`` (-0.45 to -0.70),
+      ``f_above_hepatic_ceiling`` (-0.15), ``extreme_vss_or_thalf`` (-0.25), and
+      ``high_replicate_spread`` (-0.20 to -0.35).
+
+    Args:
+        df (pd.DataFrame): One row per compound or measurement.
+        species (str): Key into ``HEPATIC_BLOOD_FLOW`` for the hepatic first-pass ceiling.
+            Defaults to "mouse".
+        group_col (str, optional): Compound ID column for replicate-spread detection.
+        target_col (str, optional): Target column to measure replicate spread on.
+        target_is_log (bool): Whether ``target_col`` is already on a log10 scale. Defaults to False.
+        max_log10_spread (float): Max replicate log10 range before flagging ``high_replicate_spread``.
+            Defaults to 0.5 (~3.16-fold).
+
+    Returns:
+        pd.DataFrame: SUMMARY_QUALITY_COLUMNS indexed like ``df``.
+    """
+    idx = df.index
+    hard = pd.Series(False, index=idx, dtype=bool)
+    f_over_100 = pd.Series(False, index=idx, dtype=bool)
+    f_above_ceil = pd.Series(False, index=idx, dtype=bool)
+    extreme = pd.Series(False, index=idx, dtype=bool)
+    rep_spread = pd.Series(False, index=idx, dtype=bool)
+    f_pen = np.zeros(len(df), dtype=float)
+    rep_pen = np.zeros(len(df), dtype=float)
+
+    if "cl_ml_min_kg" in df.columns:
+        cl = pd.to_numeric(df["cl_ml_min_kg"], errors="coerce")
+        hard |= cl.notna() & (cl <= 0)
+    else:
+        cl = None
+
+    if "vss_l_kg" in df.columns:
+        vss = pd.to_numeric(df["vss_l_kg"], errors="coerce")
+        hard |= vss.notna() & (vss < 0.04)
+        extreme |= vss.notna() & (vss > 100.0)
+    else:
+        vss = None
+
+    if "f_percent" in df.columns:
+        f_val = pd.to_numeric(df["f_percent"], errors="coerce")
+        hard |= f_val.notna() & (f_val <= 0)
+        f_over_100 = f_val.notna() & (f_val > 100.0)
+        f_pen = np.where(f_over_100, 0.45 + 0.25 * np.clip((f_val.fillna(100.0) - 100.0) / 100.0, 0.0, 1.0), 0.0)
+        if cl is not None and species in HEPATIC_BLOOD_FLOW:
+            ceiling = 100.0 * (1.0 - cl / HEPATIC_BLOOD_FLOW[species])
+            f_above_ceil = f_val.notna() & cl.notna() & (f_val > ceiling)
+
+    if "fu_percent" in df.columns:
+        fu = pd.to_numeric(df["fu_percent"], errors="coerce")
+        hard |= fu.notna() & ~fu.between(0, 100, inclusive="right")
+
+    for pos_col in ("cmax", "auc", "tmax", "half_life"):
+        if pos_col in df.columns:
+            v = pd.to_numeric(df[pos_col], errors="coerce")
+            hard |= v.notna() & (v <= 0)
+
+    if "half_life" in df.columns:
+        th = pd.to_numeric(df["half_life"], errors="coerce")
+        extreme |= th.notna() & ~th.between(5 / 60, 7 * 24)
+    elif cl is not None and vss is not None:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            th = np.log(2.0) * vss / (CL_TO_L_PER_H * cl)
+        extreme |= th.notna() & ~th.between(5 / 60, 7 * 24)
+
+    if group_col and target_col and group_col in df.columns and target_col in df.columns:
+        vals = pd.to_numeric(df[target_col], errors="coerce")
+        if not target_is_log:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                vals = np.where(vals > 0, np.log10(vals), np.nan)
+            vals = pd.Series(vals, index=idx, dtype=float)
+        spread = vals.groupby(df[group_col]).transform(lambda s: float(s.max() - s.min()) if s.notna().sum() > 1 else 0.0)
+        rep_spread = spread > max_log10_spread
+        rep_pen = np.where(rep_spread, 0.20 + 0.15 * np.clip((spread.fillna(0.0) - max_log10_spread) / 0.5, 0.0, 1.0), 0.0)
+
+    score = 1.0 - f_pen - np.where(f_above_ceil & ~f_over_100, 0.15, 0.0) - np.where(extreme, 0.25, 0.0) - rep_pen
+    score = np.where(hard, 0.0, np.clip(score, 0.0, 1.0))
+
+    return pd.DataFrame(
+        {
+            "hard_violation": hard.astype(bool),
+            "f_over_100": f_over_100.astype(bool),
+            "f_above_hepatic_ceiling": f_above_ceil.astype(bool),
+            "extreme_vss_or_thalf": extreme.astype(bool),
+            "high_replicate_spread": rep_spread.astype(bool),
+            "quality_score": score.astype(float),
+        },
+        index=idx,
     )
