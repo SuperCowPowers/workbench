@@ -1,8 +1,15 @@
 """Offline checks for the Bosco Bedrock setup command."""
 
+import importlib.util
+from pathlib import Path
+
 import pytest
 
-from scripts.admin.agents import bedrock
+# Admin scripts are outside the installed Workbench package in tox.
+SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts/admin/agents/bedrock.py"
+spec = importlib.util.spec_from_file_location("bedrock_admin", SCRIPT_PATH)
+bedrock = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bedrock)
 
 
 @pytest.fixture
