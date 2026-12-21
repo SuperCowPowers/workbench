@@ -95,7 +95,7 @@ fastapi==0.136.3
     # via
     #   -c ci/.uv-constraints.txt
     #   -r sagemaker_images/pytorch_chem/inference/requirements.in
-filelock==4.2.4
+filelock==4.7.0
     # via
     #   -c ci/.uv-constraints.txt
     #   huggingface-hub

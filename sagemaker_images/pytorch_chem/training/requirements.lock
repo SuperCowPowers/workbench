@@ -148,7 +148,7 @@ einops==0.8.2
     # via
     #   -c ci/.uv-constraints.txt
     #   tabicl
-filelock==4.2.4
+filelock==4.7.0
     # via
     #   -c ci/.uv-constraints.txt
     #   huggingface-hub
@@ -510,7 +510,7 @@ pyyaml==6.0.3
     #   optuna
     #   pytorch-lightning
     #   ray
-ray==2.56.0
+ray==2.61.0
     # via
     #   -c ci/.uv-constraints.txt
     #   -r sagemaker_images/pytorch_chem/training/requirements.in
