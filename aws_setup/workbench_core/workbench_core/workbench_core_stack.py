@@ -1131,11 +1131,11 @@ class WorkbenchCoreStack(Stack):
                 # Foundation-model ARNs are AWS-owned, so they carry no account id.
                 # The region is a wildcard because invoking through an inference
                 # profile requires model access in every region it can route to.
-                "arn:aws:bedrock:*::foundation-model/anthropic.*",
-                "arn:aws:bedrock:*::foundation-model/openai.gpt-5.5",
-                "arn:aws:bedrock:*::foundation-model/openai.gpt-6.3-astra",
-                # Claude 4.x models are only reachable via an inference profile
-                f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/*",
+                "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+                "arn:aws:bedrock:*::foundation-model/openai.gpt-*",
+                # Allow new versions within Bosco's US inference profile families.
+                f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-*",
+                f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.openai.gpt-*",
             ],
         )
 
