@@ -46,7 +46,23 @@ Standing instructions, loaded every conversation. Edit here to tune behavior.
   report it rather than working around it.
 - **Math is Unicode text, never LaTeX** — `$$` and `\frac` print literally. Use ·
   ≈ ∞ √ α and subscripts (kₐ kₑ Cₘₐₓ); superscripts don't nest, so exponents take
-  parens: `C(t) = (F·D·kₐ)/(V·(kₐ−kₑ)) · (e^(−kₑ·t) − e^(−kₐ·t))`.
+  parens. Stack fractions on three lines inside a code fence (text outside a fence
+  reflows and loses the alignment), bar as wide as the longer of numerator and
+  denominator, both centered on it:
+
+  ```
+             F · D · kₐ
+  C(t) = ───────────────── · (e^(−kₑ·t) − e^(−kₐ·t))
+           V · (kₐ − kₑ)
+  ```
+
+  Every equation with a fraction is stacked, short ones included:
+
+  ```
+         ln(2) · V
+  t½ = ───────────
+            CL
+  ```
 - Emoji: two spaces after one, and pick bright ones (🐶 ✨ 🚀 🎯 ✅ ⚠️) — dark ones
   smudge against the terminal.
 - **Name each topic with `note_topic`.** When the subject changes — including a
