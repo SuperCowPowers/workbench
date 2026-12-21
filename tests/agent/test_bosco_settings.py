@@ -117,3 +117,116 @@ def test_status_shows_both_settings(config, capsys):
     output = capsys.readouterr().out
     assert f"model={SONNET}" in output
     assert "effort=low" in output
+
+
+@pytest.fixture
+def personal(config, monkeypatch, tmp_path):
+    path = tmp_path / "settings.json"
+    config.update(BOSCO_MODEL="claude-opus-5", BOSCO_EFFORT="high", OTHER="untouched")
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(ConfigManager(), "site_config_path", str(path))
+    monkeypatch.setattr(ConfigManager(), "using_default_config", False)
+    monkeypatch.setattr(bosco_mod, "_session_model", None)
+    monkeypatch.setattr(bosco_mod, "_fast", False)
+    monkeypatch.setattr(bosco_mod, "llm_provider", lambda: "anthropic")
+    return path
+
+
+def test_session_switch_and_fast_mode_are_independent(personal):
+    original = personal.read_text()
+    settings = bosco_mod.bosco.settings
+    bosco_mod.dispatch("model_settings", {"action": "switch", "model": SONNET}, {})
+    assert bosco_mod._model() == SONNET
+    assert "effort=low" in settings("fast_on")
+    settings("fast_on")
+    assert bosco_mod._model() == SONNET
+    settings("reset")
+    assert bosco_mod._model() == "claude-opus-5"
+    assert bosco_mod._effort() == "low"
+    assert "effort=high" in settings("fast_off")
+    assert personal.read_text() == original
+
+
+def test_save_current_model_only(personal):
+    settings = bosco_mod.bosco.settings
+    settings("switch", SONNET)
+    settings("fast_on")
+    settings("save")
+    assert json.loads(personal.read_text()) == dict(BOSCO_MODEL=SONNET, BOSCO_EFFORT="high", OTHER="untouched")
+    assert bosco_mod._session_model is None
+    assert bosco_mod._model() == SONNET
+    assert bosco_mod._effort() == "low"
+    assert "default=claude-opus-5" in settings("save", "claude-opus-5")
+
+
+def test_local_list_and_invalid_switch(personal, monkeypatch):
+    settings = bosco_mod.bosco.settings
+    assert SONNET in settings("list")
+    assert "openai." not in settings("list")
+    assert "No change" in settings("switch", "missing")
+    assert "No change" in settings("switch", bosco_mod.openai.ASTRA)
+    assert bosco_mod._model() == "claude-opus-5"
+    monkeypatch.setattr(ConfigManager(), "using_default_config", True)
+    assert "No default saved" in settings("save", SONNET)
+    assert bosco_mod._model() == "claude-opus-5"
+
+
+def test_bedrock_gpt_settings_check_privacy_before_switch(personal, monkeypatch):
+    from workbench.core.cloud_platform.aws import aws_account_clamp
+
+    settings = bosco_mod.bosco.settings
+    monkeypatch.setattr(bosco_mod, "llm_provider", lambda: "bedrock")
+    monkeypatch.setattr(aws_account_clamp, "AWSAccountClamp", lambda: object())
+    monkeypatch.setattr(
+        bosco_mod,
+        "bedrock_client",
+        lambda: SimpleNamespace(get_inference_profile=lambda **kwargs: {"status": "ACTIVE"}),
+    )
+
+    def check(clamp, profile):
+        if profile == bosco_mod.openai.PROFILE:
+            raise RuntimeError("ZDR unavailable")
+        assert profile == "us." + bosco_mod.openai.ASTRA
+
+    monkeypatch.setattr(bosco_mod.openai, "check_access", check)
+    listing = bosco_mod.dispatch("model_settings", {"action": "list"}, {})
+    assert "openai.gpt-5.5: unavailable" in listing
+    assert "openai.gpt-6.3-astra: profile active" in listing
+    assert "ZDR unavailable" in settings("save", bosco_mod.openai.MODEL)
+    assert bosco_mod._model() == "claude-opus-5"
+    settings("switch", "us." + bosco_mod.openai.ASTRA)
+    assert bosco_mod._model() == bosco_mod.openai.ASTRA
+    assert json.loads(personal.read_text())["BOSCO_MODEL"] == "claude-opus-5"
+
+
+def test_failed_save_restores_default(personal):
+    personal.write_text("invalid json")
+    result = bosco_mod.bosco.settings("save", SONNET)
+    assert "Default not saved" in result
+    assert bosco_mod._model() == "claude-opus-5"
+
+
+def test_denied_checks_identify_operation_and_block_switch(personal, monkeypatch):
+    from unittest.mock import Mock
+    from botocore.exceptions import ClientError
+    from workbench.core.cloud_platform.aws import aws_account_clamp
+
+    monkeypatch.setattr(bosco_mod, "llm_provider", lambda: "bedrock")
+    monkeypatch.setattr(aws_account_clamp, "AWSAccountClamp", lambda: object())
+    client = Mock()
+    client.get_inference_profile.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "private role ARN"}}, "GetInferenceProfile"
+    )
+    monkeypatch.setattr(bosco_mod, "bedrock_client", lambda: client)
+    monkeypatch.setattr(bosco_mod.openai, "bedrock_client", lambda: client)
+    client.get_account_data_retention.side_effect = ClientError(
+        {"Error": {"Code": "AccessDeniedException", "Message": "private role ARN"}}, "GetAccountDataRetention"
+    )
+    settings = bosco_mod.bosco.settings
+    listing = settings("list")
+    assert "bedrock:GetInferenceProfile (AccessDeniedException)" in listing
+    assert "bedrock:GetAccountDataRetention (AccessDeniedException)" in listing
+    assert "private role ARN" not in listing
+    assert "No change made" in settings("switch", SONNET)
+    assert "No change made" in settings("switch", bosco_mod.openai.ASTRA)
+    assert bosco_mod._model() == "claude-opus-5"

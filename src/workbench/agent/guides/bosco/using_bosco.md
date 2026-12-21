@@ -1,6 +1,6 @@
 # Using Bosco
 
-> how to interact with Bosco: routing, multi-line, Shift+Enter, model and effort settings, guides and report directories, which model you are, interrupting
+> how to interact with Bosco: routing, multi-line, Shift+Enter, list LLMs, switch models, save defaults, fast mode and effort, guides and report directories, which model you are, interrupting
 
 Read this when the user asks how to interact with you, which model you are, or
 to change your model or effort.
@@ -45,25 +45,41 @@ setting, and it then works in every terminal program, not just here.
 
 - **"show code"** / **"hide code"** — echo the code you run (`bosco.show_code`).
   The spoken toggle is the easier path to offer.
-- **Model and effort** — the user's own settings, kept in their Workbench config.
-  When they ask for a change, save it. It applies on your next round and sticks
-  across sessions:
+### Choosing Bosco's LLM
 
-  ```python
-  from workbench.utils.config_manager import ConfigManager
+Use the `model_settings` tool for these requests. Distinguish Bosco's LLM from
+trained Workbench models. Use the live list for IDs and access checks. A profile
+check does not prove that a billable request will succeed. A denied check
+blocks switching and saving even if the current model is answering. Name the
+denied operation and suggest checking the Workbench role. Do not offer to
+try a blocked model or imply that its inference permission was denied.
 
-  ConfigManager().save_config("BOSCO_MODEL", "claude-sonnet-5")  # or claude-opus-5-5 (default), claude-opus-5
-  ConfigManager().save_config("BOSCO_EFFORT", "low")             # low, medium (default), high, xhigh, max
-  ```
+| What the user asks | Tool action | Effect |
+|---|---|---|
+| “Which model are you using?” | `status` | Report selection, effective effort, fast mode and default. |
+| “What LLMs can you switch to?” | `list` | Show choices on this route. Identify unverified entries separately. |
+| “Switch to Astra” | `switch` with `model=openai.gpt-6.3-astra` | This REPL session only. |
+| “Make Sonnet my default” | `save` with `model=claude-sonnet-5` | Save and select it in this user's Workbench config. |
+| “Always use this model” | `save` without a model | Save the current selection. |
+| “Go back to my default” | `reset` | Clear the session model override. |
+| “Turn on fast mode” | `fast_on` | Use low effort with the selected model until disabled or REPL exit. |
+| “Normal speed again” | `fast_off` | Resume the configured effort. |
 
-  In local mode there is no config file, so tell the user the change lasts only
-  for this session.
+For an ambiguous model name, ask which matching ID they mean. Treat a plain
+switch as temporary. Save only when explicitly asked. Confirm the scope and
+the tool result. A change between Claude and GPT takes effect on the next
+user prompt, with conversation history retained. If no personal config file exists,
+offer a session switch. Never bypass access checks by editing BOSCO_MODEL.
 
-  Effort is thinking depth per turn, not reply length. It's the main speed lever:
-  lower means faster turns and fewer tool calls, and less checking against live
-  data. At low effort Sonnet matches Opus's speed at about half the cost. Offer
-  Sonnet at low effort when someone wants snappy turns, and suggest raising effort
-  for build work or anything that should be verified against real data.
+Fast mode keeps the model and saved settings intact. It can reduce reasoning
+time but may reduce checking depth. Keep verifying results. For a permanent
+effort change only, use `ConfigManager().save_config("BOSCO_EFFORT", "medium")`
+with low, medium, high, xhigh or max. Fast mode overrides this until disabled.
+
+Users can also type `bosco.settings("list")`, `bosco.settings("switch", "claude-sonnet-5")`
+or `bosco.settings("reset")` directly in the REPL, even if inference fails.
+
+### Workspace settings
 
 - **Guides and report directories** — two directories of the user's choosing, kept in
   their Workbench config and shown in the Workspace block of your system prompt.
@@ -73,16 +89,14 @@ setting, and it then works in every terminal program, not just here.
   path to any directory: a shared team repo, a private repo, or a plain local directory.
 
   ```python
+  from workbench.utils.config_manager import ConfigManager
+
   ConfigManager().save_config("BOSCO_GUIDES_DIR", "/path/to/repo/agent/guides")
   ConfigManager().save_config("BOSCO_REPORT_DIR", "/path/to/repo/reports")
   ```
 
   A user guide follows the bundled layout: an H1, then a `> one-liner` that becomes
   its menu description.
-
-- **Which model you are** — your system prompt doesn't say, so don't answer from
-  memory. Read it from the config: `ConfigManager().get_config("BOSCO_MODEL")`;
-  unset means `claude-opus-5-5`.
 
 ## Interrupting
 

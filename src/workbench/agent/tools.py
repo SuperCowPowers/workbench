@@ -356,6 +356,25 @@ def run_python(code: str, namespace: dict) -> str:
 
 TOOL_SCHEMAS = [
     {
+        "name": "model_settings",
+        "description": (
+            "Manage Bosco's own LLM, not ML artifacts. Use status for current settings, list for model IDs. "
+            "Switch is session-only. Save only on explicit request for a persistent default (omit model to save "
+            "the current selection). Reset returns to the default. Fast mode temporarily lowers effort."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "status", "switch", "save", "reset", "fast_on", "fast_off"],
+                },
+                "model": {"type": "string", "description": "Exact ID from list for switch or save."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "run_python",
         "description": (
             "Execute Python in the user's live Workbench REPL session. Workbench "
@@ -446,6 +465,10 @@ TOOL_SCHEMAS = [
 
 def dispatch(name: str, tool_input: dict, namespace: dict) -> str:
     """Run a tool by name and return its result as text."""
+    if name == "model_settings":
+        from workbench.agent.bosco import model_settings
+
+        return model_settings(tool_input.get("action"), tool_input.get("model"))
     if name == "run_python":
         return run_python(tool_input["code"], namespace)
     if name == "read_guide":

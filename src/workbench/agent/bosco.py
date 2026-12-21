@@ -14,12 +14,14 @@ import builtins
 import logging
 from contextlib import contextmanager
 
+from botocore.exceptions import ClientError
+
 # Workbench Imports
 from workbench.utils.repl_utils import colors, cprint, Spinner, render_markdown
 from workbench.utils.log_utils import log_level
 from workbench.agent import claude, openai
 from workbench.agent.model_api import Adapter, Reply
-from workbench.utils.llm_utils import CLAUDE_MODELS
+from workbench.utils.llm_utils import CLAUDE_MODELS, bedrock_client, llm_provider, model_id
 from workbench.utils.config_manager import ConfigManager
 from workbench.utils.job_tracker import job_updates
 from workbench.utils.sso_utils import with_sso_renewal
@@ -97,6 +99,10 @@ _TOOL_PHASES = {"run_python": "writing code", "read_guide": "checking a guide"}
 # One conversation for the whole REPL session, shared by one-shot and chat
 _history = []
 
+# In-memory overrides shared by chat and one-shot prompts in this REPL only.
+_session_model = None
+_fast = False
+
 # This REPL's record of topics and exchanges, saved after every turn as the user's last session
 _window = bosco_utils.SessionWindow()
 
@@ -113,6 +119,9 @@ Workbench builds AWS SageMaker model pipelines: DataSource -> FeatureSet -> Mode
 
 You work in the user's live REPL session. Variables you create stay available to
 them afterwards, so use clear names and tell them what you left behind.
+
+For Bosco model choices, session switches, saved defaults or fast mode, use
+model_settings. Never persist a change unless the user asks to save it.
 
 ## Domain
 
@@ -164,7 +173,11 @@ def _system_prompt() -> str:
 
 
 def _model() -> str:
-    """The bare model name for this turn, from the user's config."""
+    return _session_model or _default_model()
+
+
+def _default_model() -> str:
+    """The user's configured default, independent of any session override."""
     name = ConfigManager().get_config(MODEL_KEY, DEFAULT_MODEL)
     if gpt := openai.resolve(name):
         return gpt
@@ -176,11 +189,92 @@ def _model() -> str:
 
 def _effort() -> str:
     """The effort for this turn, from the user's config."""
+    if _fast:
+        return "low"
     level = ConfigManager().get_config(EFFORT_KEY, DEFAULT_EFFORT)
     if level not in EFFORT_LEVELS:
         log.warning(f"Unknown {EFFORT_KEY} {level!r}; using {DEFAULT_EFFORT!r} ({', '.join(EFFORT_LEVELS)})")
         return DEFAULT_EFFORT
     return level
+
+
+def _model_status() -> str:
+    return (
+        f"model={_model()}  effort={_effort()}  fast={'on' if _fast else 'off'}  "
+        f"default={_default_model()}  session={_session_model or 'default'}"
+    )
+
+
+def _check_model(name: str) -> None:
+    """Check the current route without making a billable inference."""
+    provider = llm_provider()
+    if provider == "none":
+        raise ValueError("No LLM provider configured")
+    if name in openai.MODELS:
+        if provider != "bedrock":
+            raise ValueError("GPT requires a connected Workbench AWS account")
+        from workbench.core.cloud_platform.aws.aws_account_clamp import AWSAccountClamp
+
+        openai.check_access(AWSAccountClamp(), "us." + name)
+    elif provider == "bedrock":
+        profile = bedrock_client().get_inference_profile(inferenceProfileIdentifier=model_id(name, provider))
+        if profile["status"] != "ACTIVE":
+            raise ValueError("Inactive Bedrock inference profile")
+
+
+def _check_error(exc):
+    if isinstance(exc, ClientError):
+        return f"bedrock:{exc.operation_name} ({exc.response['Error']['Code']})"
+    return str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__
+
+
+def model_settings(action="status", model=None) -> str:
+    """Manage Bosco locally, even when the selected model cannot answer."""
+    global _session_model, _fast
+    if action == "list":
+        route = llm_provider()
+        lines = [_model_status(), f"Route: {route}. No inference attempted. Invocation access is unverified."]
+        for name in MODELS:
+            if route != "bedrock" and name in openai.MODELS:
+                continue
+            try:
+                _check_model(name)
+                status = "profile active" if route == "bedrock" else "supported"
+            except Exception as exc:
+                status = f"unavailable for switching ({_check_error(exc)})"
+            lines.append(f"{name}: {status}")
+        return "\n".join(lines)
+    if action in ("switch", "save"):
+        if action == "save" and model is None:
+            model = _model()
+        name = openai.resolve(model) or model
+        if not isinstance(name, str) or name not in MODELS:
+            return "Unknown model. Use list to see supported model IDs. No change made."
+        try:
+            _check_model(name)
+        except Exception as exc:
+            return f"Could not verify {name}: {_check_error(exc)}. No change made."
+        if action == "switch":
+            _session_model = name
+        else:
+            cm = ConfigManager()
+            if cm.using_default_config or not cm.site_config_path:
+                return "No personal config file. Use switch for this session. No default saved."
+            # save_config updates memory before writing the file. Restore it on failure.
+            previous = cm.config.copy()
+            try:
+                cm.save_config(MODEL_KEY, name)
+            except Exception as exc:
+                cm.config = previous
+                return f"Default not saved ({type(exc).__name__}). No change made."
+            _session_model = None
+    elif action == "reset":
+        _session_model = None
+    elif action in ("fast_on", "fast_off"):
+        _fast = action == "fast_on"
+    elif action != "status":
+        return "Unknown settings action. No change made."
+    return _model_status()
 
 
 def _text_of(message) -> str:
@@ -453,6 +547,11 @@ def bosco(prompt: str = None):
 
     bosco.show_code = True        -> also echo the code Bosco runs
     bosco.personality = "pirate"  -> voice: chipper (default), professional, pirate
+    bosco.settings("list")        -> show models on this route
+    bosco.settings("switch", ID)  -> select a model for this session
+    bosco.settings("save")        -> save the current model as your default
+    bosco.settings("reset")       -> return to your default model
+    bosco.settings("fast_on")     -> low effort until fast_off or REPL exit
     bosco.usage                   -> session token counts + estimated cost_usd
 
     BOSCO_MODEL and BOSCO_EFFORT in the Workbench config set the model and how hard it
@@ -464,13 +563,14 @@ def bosco(prompt: str = None):
     cprint("lightpurple", "🐶  Just ask -- type a question at the prompt.")
     cprint("grey", '(Shift+Enter = newline. Say "show code"/"hide code", or set bosco.show_code.)')
     u = bosco.usage
-    cprint("grey", f"model={_model()}  effort={_effort()}")
+    cprint("grey", _model_status())
     cprint("grey", f"personality={bosco.personality}  show_code={bosco.show_code}")
     cprint("grey", f"calls={u['calls']}  in={u['input']}  out={u['output']}  cost=${u['cost_usd']:.2f}")
 
 
 # Echo the code Bosco runs. Off by default; set True to follow along.
 bosco.show_code = False
+bosco.settings = model_settings
 
 # The agent's voice: "chipper" (default), "professional", or "pirate".
 bosco.personality = DEFAULT_PERSONALITY
