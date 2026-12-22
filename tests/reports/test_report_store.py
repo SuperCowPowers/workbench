@@ -101,9 +101,6 @@ class _FakeS3Client:
         assert operation_name == "list_objects_v2"
         return _FakeS3Paginator(self, page_size=self.page_size)
 
-    def generate_presigned_url(self, ClientMethod, Params, ExpiresIn=3600):
-        return f"https://example.invalid/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
-
 
 class _FakeSession:
     def __init__(self, s3_client):
@@ -228,7 +225,6 @@ def test_missing_report_returns_none_or_false(store):
     assert store.get("/does/not/exist") is None
     assert store.last_modified("/does/not/exist") is None
     assert store.metadata("/does/not/exist") is None
-    assert store.presigned_url("/does/not/exist") is None
 
 
 def test_non_404_client_error_is_reraised(fake_s3):
@@ -282,16 +278,13 @@ def test_list_summary_details_pagination_and_repr(store, fake_s3):
     assert "MB" in text
 
 
-def test_presigned_url_and_metadata(store):
+def test_last_modified_and_metadata(store):
     store.upsert("/harmony/cmax/r1", SAMPLE_PDF, metadata={"author": "briford"})
     assert store.last_modified("/harmony/cmax/r1") is not None
     meta = store.metadata("/harmony/cmax/r1")
     assert meta["location"] == "/harmony/cmax/r1"
     assert meta["size"] == len(SAMPLE_PDF)
     assert meta["metadata"] == {"author": "briford"}
-
-    url = store.presigned_url("/harmony/cmax/r1", expires_in=600)
-    assert url is not None and "reports/harmony/cmax/r1.pdf" in url and "expires=600" in url
 
 
 def test_delete_and_delete_recursive(store, fake_s3):

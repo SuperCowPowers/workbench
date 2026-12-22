@@ -40,7 +40,7 @@ loc = store.put("/harmony/cmax/cmax_model", "cmax_model.pdf")
 loc = store.upsert("/harmony/cmax/raw_copy", pdf_bytes)
 ```
 
-## Listing, Retrieving, and Sharing
+## Listing and Retrieving
 
 ```python
 # List all reports or filter by namespace prefix
@@ -58,9 +58,6 @@ pdf_bytes = store.get("/harmony/cmax/cmax_model")
 
 # Or download directly to a file or directory
 path = store.get("/harmony/cmax/cmax_model", dest_path="/tmp/reports/")
-
-# Generate a time-limited presigned URL for sharing
-url = store.presigned_url("/harmony/cmax/cmax_model", expires_in=3600)
 
 # Delete a single report or an entire namespace
 store.delete("/harmony/cmax/cmax_model")

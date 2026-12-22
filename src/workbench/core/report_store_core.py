@@ -326,34 +326,6 @@ class ReportStoreCore:
                 return None
             raise
 
-    def presigned_url(self, location: str, expires_in: int = 3600, inline: bool = True) -> Optional[str]:
-        """Generate a presigned S3 URL for viewing or downloading a report.
-
-        Args:
-            location (str): Logical location of the report.
-            expires_in (int): URL lifetime in seconds (Defaults to 3600).
-            inline (bool): If True, hint the browser to render inline; else download as attachment.
-
-        Returns:
-            Optional[str]: Presigned URL, or None if the report does not exist.
-        """
-        normalized = self._normalize_location(location)
-        if not self.check(normalized):
-            return None
-        key = f"{self.path_prefix}{normalized.lstrip('/')}.pdf"
-        filename = f"{Path(normalized).name}.pdf"
-        disposition = "inline" if inline else "attachment"
-        return self.s3_client.generate_presigned_url(
-            "get_object",
-            Params={
-                "Bucket": self.workbench_bucket,
-                "Key": key,
-                "ResponseContentType": "application/pdf",
-                "ResponseContentDisposition": f'{disposition}; filename="{filename}"',
-            },
-            ExpiresIn=expires_in,
-        )
-
     def details(self, prefix: Optional[str] = None) -> pd.DataFrame:
         """Return detailed metadata for all reports in the store (optionally under ``prefix``)."""
         norm_prefix = self._normalize_prefix(prefix)

@@ -92,8 +92,10 @@ show(pdf)                                                # accepts PDF bytes, lo
 
 report_store.list(prefix="/models/abc")                  # all auto + custom reports for model abc
 report_store.summary(prefix="/models")
-url = report_store.presigned_url(loc, expires_in=3600)   # time-limited S3 share link
 ```
+
+To share a report, give the recipient its location: anyone with Workbench access can `get()` and
+`show()` it.
 
 - **Auto Reports** run automatically on `onboard()` (and can be refreshed via
   `artifact.generate_auto_report()`):
